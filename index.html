@@ -61,6 +61,7 @@
     border:2px solid #c47f00; color:#7a5200; font-family:'Fredoka',sans-serif;
     font-weight:700; font-size:12px; display:inline-flex; align-items:center; justify-content:center; }
   .pill.lives{ background:rgba(255,77,126,.16); border-color:rgba(255,77,126,.5); padding-left:10px; }
+  .lives-clock{ font-size:12px; font-weight:900; opacity:.72; font-variant-numeric:tabular-nums; }
   button{ font:inherit; cursor:pointer; }
   .btn-premium{ display:inline-flex; align-items:center; gap:6px; border-radius:999px;
     padding:7px 14px; font-family:'Fredoka',sans-serif; font-weight:700; font-size:15px;
@@ -306,7 +307,7 @@
     <div class="sheet-wrap"><div class="panel">
       <div class="topbar">
         <span class="pill"><span class="coin-ico">T</span><span id="ui-coins">0</span></span>
-        <span class="pill lives">❤️ <span id="ui-lives">5/5</span></span>
+        <span class="pill lives">❤️ <span id="ui-lives">5/5</span><span class="lives-clock" id="ui-lives-clock"></span></span>
         <button class="btn-premium" id="ui-premium-btn">👑 Premium</button>
       </div>
       <h1 class="logo">TORRE <span>MALUCA</span></h1>
@@ -495,8 +496,9 @@ const DIFFS = {
 /* ================= estado ================= */
 let token = localStorage.getItem('tm_token') || '';
 let nickname = localStorage.getItem('tm_nickname') || '';
+const LIFE_RECHARGE_MS = 120 * 1000; // 1 vida a cada 120s, igual ao servidor
 let state = JSON.parse(localStorage.getItem('tm_state') || 'null') || {
-  coins:120, lives:5, maxLives:5, unlockedPhase:1, stars:{}, best:{},
+  coins:120, lives:5, maxLives:5, livesUpdatedAt:Date.now(), unlockedPhase:1, stars:{}, best:{},
   inventory:{}, ownedVisuals:['hook-basic','bg-basic','block-basic'],
   equipped:{hook:'hook-basic',bg:'bg-basic',block:'block-basic'},
   premium:false, premiumUntil:0, difficulty:'easy', lastChestDay:'',
@@ -524,7 +526,51 @@ function saveLocal() {
   if (token) localStorage.setItem('tm_token', token);
   if (nickname) localStorage.setItem('tm_nickname', nickname);
 }
-function applyState(s) { if (s) { state = { ...state, ...s }; saveLocal(); renderMenu(); } }
+function applyState(s) {
+  if (!s) return;
+  const { serverNow, nextLifeAt, lifeRechargeMs, ...rest } = s;
+  state = { ...state, ...rest };
+  // Calibra o relógio local pelo prazo do servidor (nextLifeAt/serverNow),
+  // pra contagem bater com a recarga real mesmo com relógio do aparelho torto.
+  if (nextLifeAt && serverNow) {
+    state.livesUpdatedAt = Date.now() + (nextLifeAt - serverNow) - LIFE_RECHARGE_MS;
+  }
+  saveLocal(); renderMenu();
+}
+/* Recarga de vidas espelhando o servidor: 1 vida a cada 120s a partir de
+   livesUpdatedAt. Retorna true se algo mudou (pra salvar só quando precisa). */
+function refreshLivesLocal(now = Date.now()) {
+  const max = state.maxLives || 5;
+  if (state.lives >= max) {
+    if (state.lives !== max) { state.lives = max; return true; }
+    return false;
+  }
+  if (!Number.isFinite(state.livesUpdatedAt) || state.livesUpdatedAt > now) {
+    state.livesUpdatedAt = now; return true;
+  }
+  const gained = Math.floor((now - state.livesUpdatedAt) / LIFE_RECHARGE_MS);
+  if (gained <= 0) return false;
+  state.lives = Math.min(max, state.lives + gained);
+  state.livesUpdatedAt = state.lives >= max ? now
+    : state.livesUpdatedAt + gained * LIFE_RECHARGE_MS;
+  return true;
+}
+function fmtCountdown(ms) {
+  const sec = Math.max(1, Math.ceil(ms / 1000));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+/* Relógio da próxima vida junto à pílula: ❤️ 3/5 · +1 em 1:45.
+   Some quando as vidas enchem. Atualiza a cada segundo (intervalo abaixo). */
+function updateLivesClock() {
+  if (refreshLivesLocal()) saveLocal();
+  const max = state.maxLives || 5;
+  const livesEl = $('ui-lives'), clockEl = $('ui-lives-clock');
+  if (!livesEl || !clockEl) return;
+  livesEl.textContent = `${state.lives}/${max}`;
+  clockEl.textContent = state.lives >= max ? ''
+    : `· +1 em ${fmtCountdown(state.livesUpdatedAt + LIFE_RECHARGE_MS - Date.now())}`;
+}
+setInterval(updateLivesClock, 1000);
 async function sync(progress, extra = {}) {
   saveLocal();
   if (!token) return;
@@ -588,7 +634,7 @@ function gameConfirm(message, title = 'Tem certeza?', icon = '🤔',
 /* ================= menu ================= */
 function renderMenu() {
   $('ui-coins').textContent = state.coins;
-  $('ui-lives').textContent = `${state.lives}/${state.maxLives || 5}`;
+  updateLivesClock();
   $('ui-premium-btn').innerHTML = state.premium ? '👑 Premium ativo' : '👑 Premium';
   $('shop-coins').textContent = state.coins;
   $('menu-account').innerHTML = token
@@ -2915,12 +2961,17 @@ function finishRun(won, stars, bonus) {
   setTimeout(() => $('overlay-end').classList.add('active'), won ? 1000 : 850);
 }
 async function playPhase(phaseN, endless) {
+  updateLivesClock(); // recarrega se o relógio já zerou
   if (state.lives <= 0) {
-    await gameAlert('Recarregue com moedas, espere a recarga ou assine o Premium pra ter 25 vidas.',
+    const wait = fmtCountdown(state.livesUpdatedAt + LIFE_RECHARGE_MS - Date.now());
+    await gameAlert(`Próxima vida em ${wait}. Encha as vidas com 200 moedas, espere a recarga ou assine o Premium pra ter 25 vidas.`,
       'Sem vidas!', '❤️');
-    openShop('coins'); return;
+    openShop('powerups'); return;
   }
-  state.lives -= 1; saveLocal();
+  const wasFull = state.lives >= (state.maxLives || 5);
+  state.lives -= 1;
+  if (wasFull) state.livesUpdatedAt = Date.now(); // relógio da recarga começa agora
+  saveLocal(); updateLivesClock();
   sync({}, { useLife: true });
   startRun(phaseN, endless);
 }

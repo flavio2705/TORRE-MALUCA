@@ -10,7 +10,7 @@ const POWERUPS = [
   { id: 'slow', name: 'Tempo Lento', desc: 'Guindaste mais lento por 10 andares.', price: 60, icon: '🐢' },
   { id: 'steel', name: 'Bloco de Aço', desc: 'Próximo bloco não encolhe no erro.', price: 110, icon: '⚙️' },
   { id: 'double', name: 'Moedas em Dobro', desc: 'Dobra as moedas desta partida.', price: 50, icon: '🪙' },
-  { id: 'refill', name: 'Recarregar Vidas', desc: 'Enche suas vidas na hora.', price: 100, icon: '🔋' },
+  { id: 'refill', name: 'Recarregar Vidas', desc: 'Enche suas vidas na hora.', price: 200, icon: '🔋' },
   { id: 'anchor', name: 'Âncora Antigelo', desc: 'Gelo e gelatina não escorregam nesta partida.', price: 0, icon: '⚓', premiumOnly: true },
   { id: 'firm', name: 'Forma Firme', desc: 'Blocos firmes: sem tremida nem quique.', price: 0, icon: '💪', premiumOnly: true },
 ];

@@ -3,7 +3,7 @@ const { PRODUCTS } = require('./catalog');
 
 const FREE_LIVES = 5;
 const PREMIUM_LIVES = 25;
-const LIFE_RECHARGE_MS = 90 * 1000; // 1 vida a cada 90s (como no jogo original)
+const LIFE_RECHARGE_MS = 120 * 1000; // 1 vida a cada 120s (pedido do Flávio)
 
 function defaultState() {
   return {
@@ -28,13 +28,17 @@ function maxLives(state) { return isPremium(state) ? PREMIUM_LIVES : FREE_LIVES;
 /** Recarrega vidas pelo tempo passado. */
 function refreshLives(state) {
   const max = maxLives(state);
-  if (state.lives >= max) { state.lives = Math.min(state.lives, max); state.livesUpdatedAt = Date.now(); return state; }
-  const elapsed = Date.now() - (state.livesUpdatedAt || Date.now());
+  const now = Date.now();
+  if (state.lives >= max) { state.lives = Math.min(state.lives, max); state.livesUpdatedAt = now; return state; }
+  if (!Number.isFinite(state.livesUpdatedAt) || state.livesUpdatedAt > now) {
+    state.livesUpdatedAt = now; return state;
+  }
+  const elapsed = now - state.livesUpdatedAt;
   const gained = Math.floor(elapsed / LIFE_RECHARGE_MS);
   if (gained > 0) {
     state.lives = Math.min(max, state.lives + gained);
-    state.livesUpdatedAt = state.lives >= max ? Date.now()
-      : (state.livesUpdatedAt || Date.now()) + gained * LIFE_RECHARGE_MS;
+    state.livesUpdatedAt = state.lives >= max ? now
+      : state.livesUpdatedAt + gained * LIFE_RECHARGE_MS;
   }
   return state;
 }
@@ -108,7 +112,15 @@ function grantProduct(state, productId) {
 
 function publicState(state) {
   refreshLives(state);
-  return { ...state, premium: isPremium(state), maxLives: maxLives(state) };
+  const max = maxLives(state);
+  return {
+    ...state, premium: isPremium(state), maxLives: max,
+    // Pro relógio do cliente bater com a recarga real do servidor,
+    // mesmo se o relógio do aparelho estiver um pouco diferente.
+    lifeRechargeMs: LIFE_RECHARGE_MS,
+    nextLifeAt: state.lives < max ? state.livesUpdatedAt + LIFE_RECHARGE_MS : null,
+    serverNow: Date.now(),
+  };
 }
 
 module.exports = {

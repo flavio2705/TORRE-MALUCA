@@ -55,6 +55,7 @@ const { PRODUCTS } = require('./catalog');
   const shop = await j('/api/shop');
   const prices = Object.fromEntries(shop.body.products.map(p => [p.id, p.price]));
   assert.deepEqual(prices, { premium: 15, coins600: 4.9, coins1800: 9.9, coins5000: 13.99 });
+  assert.equal(shop.body.powerups.find(p => p.id === 'refill').price, 200);
   assert.equal(shop.body.powerups.filter(p => p.premiumOnly).length, 2);
   assert.equal(shop.body.visuals.filter(v => v.premiumOnly).length, 8);
   console.log('ok loja (preços oficiais, 10 exclusivos Premium)');
@@ -338,6 +339,61 @@ const { PRODUCTS } = require('./catalog');
   fbList = await j('/api/feedback?key=chave-teste-do-dono');
   assert.equal(fbList.body.count, 5); // o spam não foi salvo
   console.log('ok anti-spam (máx. 5/hora, 6º recusado e não salvo)');
+
+  // ---- vidas: encher por 200 moedas, recarga de 120s, relógio do servidor ----
+  const S = require('./state');
+  assert.equal(S.LIFE_RECHARGE_MS, 120 * 1000);
+  const unit = { lives: 3, premiumUntil: 0, livesUpdatedAt: Date.now() - 119 * 1000 };
+  S.refreshLives(unit);
+  assert.equal(unit.lives, 3); // 119s ainda não recarrega
+  unit.livesUpdatedAt = Date.now() - 120 * 1000;
+  S.refreshLives(unit);
+  assert.equal(unit.lives, 4); // 120s recarrega 1
+  unit.lives = 0; unit.livesUpdatedAt = Date.now() - 240 * 1000;
+  S.refreshLives(unit);
+  assert.equal(unit.lives, 2); // 2 ciclos = 2 vidas
+
+  const regVidas = await j('/api/register', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteVidas', password: '1234' }) });
+  assert.equal(regVidas.status, 201, JSON.stringify(regVidas.body));
+  const authVidas = { Authorization: 'Bearer ' + regVidas.body.token };
+  const pv = await db.getPlayerByNickname('TesteVidas');
+  pv.state.coins = 500; pv.state.lives = 1;
+  pv.state.livesUpdatedAt = Date.now() - 60 * 1000; // metade do ciclo
+  await db.savePlayerState(pv.id, pv.state);
+  let me = await j('/api/me', { headers: authVidas });
+  assert.equal(me.body.state.lives, 1);
+  assert.equal(me.body.state.lifeRechargeMs, 120 * 1000);
+  const remaining = me.body.state.nextLifeAt - me.body.state.serverNow;
+  assert.ok(remaining > 55 * 1000 && remaining <= 60 * 1000,
+    'relógio: faltam ~60s pra próxima vida, veio ' + remaining);
+  // encher as vidas cobra exatamente 200 moedas no servidor
+  const refill = await j('/api/buy-with-coins', { method: 'POST', headers: authVidas,
+    body: JSON.stringify({ itemId: 'refill' }) });
+  assert.equal(refill.status, 200, JSON.stringify(refill.body));
+  assert.equal(refill.body.state.coins, 300);
+  assert.equal(refill.body.state.lives, 5);
+  assert.equal(refill.body.state.nextLifeAt, null); // cheio: relógio some
+  // gastar 1 vida cheia: relógio recomeça em ~120s
+  const used = await j('/api/sync', { method: 'POST', headers: authVidas,
+    body: JSON.stringify({ progress: {}, useLife: true }) });
+  assert.equal(used.body.state.lives, 4);
+  const remaining2 = used.body.state.nextLifeAt - used.body.state.serverNow;
+  assert.ok(remaining2 > 115 * 1000 && remaining2 <= 120 * 1000,
+    'relógio pós-gasto: faltam ~120s, veio ' + remaining2);
+  // 119s depois ainda não; 120s depois recarregou e o relógio some
+  const pv2 = await db.getPlayerByNickname('TesteVidas');
+  pv2.state.livesUpdatedAt = Date.now() - 119 * 1000;
+  await db.savePlayerState(pv2.id, pv2.state);
+  me = await j('/api/me', { headers: authVidas });
+  assert.equal(me.body.state.lives, 4);
+  assert.ok(me.body.state.nextLifeAt - me.body.state.serverNow <= 1000);
+  pv2.state.livesUpdatedAt = Date.now() - 120 * 1000;
+  await db.savePlayerState(pv2.id, pv2.state);
+  me = await j('/api/me', { headers: authVidas });
+  assert.equal(me.body.state.lives, 5);
+  assert.equal(me.body.state.nextLifeAt, null);
+  console.log('ok vidas (encher 200 moedas, recarga 120s, relógio bate e some cheio)');
 
   console.log('\nTODOS OS TESTES PASSARAM');
   process.exit(0);
