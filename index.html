@@ -341,6 +341,20 @@
   .end-sub{ color:var(--orange); font-weight:900; font-size:16px; margin:4px 0; }
   .muted{ color:var(--muted); font-size:13.5px; }
   .error{ color:#e11d48; font-weight:900; min-height:20px; font-size:14px; }
+  /* recuperação de senha: código simples (TORRE01) bem grande pra guardar */
+  .recovery-code{ font-family:'Fredoka',sans-serif; font-weight:700;
+    font-size:clamp(40px,12vw,54px); letter-spacing:2px; line-height:1.1;
+    margin:10px auto 4px; padding:14px 10px; max-width:340px;
+    background:linear-gradient(180deg,#ffe98a,#ffc531); color:#17203d;
+    border:3px dashed #17203d; border-radius:20px;
+    box-shadow:0 5px 0 #17203d; user-select:all; }
+  .btn-account-code{ display:inline-flex; align-items:center; gap:5px; flex:none;
+    min-height:36px; padding:7px 10px; border-radius:999px;
+    background:rgba(255,197,49,.22); color:var(--text);
+    border:1.5px solid rgba(255,154,26,.65);
+    font-family:'Fredoka',sans-serif; font-weight:600; font-size:13.5px; line-height:1; }
+  .btn-account-code:active{ transform:scale(.95); }
+  [hidden]{ display:none !important; }
   .rank-row{ display:flex; justify-content:space-between; padding:11px 4px;
     border-bottom:2px solid var(--card-line); font-weight:900; }
   .btn-revive{ display:block; width:100%; min-height:58px; margin:10px 0; padding:14px;
@@ -490,14 +504,34 @@
         <h2 class="panel-title">Minha conta</h2>
         <button class="close-x" data-back>✕</button>
       </div>
-      <p class="tagline">Progresso salvo em qualquer aparelho.</p>
-      <input id="acc-nickname" placeholder="Apelido" maxlength="20" autocomplete="username">
-      <input id="acc-password" type="password" placeholder="Senha" autocomplete="current-password">
-      <p class="error" id="acc-error"></p>
-      <button class="btn-big" id="btn-login">Entrar</button>
-      <button class="btn-ghost" id="btn-register">Criar conta nova</button>
+      <div id="acc-logged-out">
+        <p class="tagline">Progresso salvo em qualquer aparelho.</p>
+        <input id="acc-nickname" placeholder="Apelido" maxlength="20" autocomplete="username">
+        <input id="acc-password" type="password" placeholder="Senha" autocomplete="current-password">
+        <p class="error" id="acc-error"></p>
+        <button class="btn-big" id="btn-login">Entrar</button>
+        <button class="btn-ghost" id="btn-register">Criar conta nova</button>
+        <button class="btn-ghost" id="btn-forgot">🔑 Esqueci minha senha</button>
+        <p class="muted" style="text-align:center">Sem conta dá pra jogar, mas o progresso fica só neste aparelho.</p>
+      </div>
+      <div id="acc-recover" hidden>
+        <p class="tagline">Apelido + teu código + senha nova.</p>
+        <input id="rec-nickname" placeholder="Apelido" maxlength="20" autocomplete="username">
+        <input id="rec-code" placeholder="Código, ex.: TORRE01" maxlength="16"
+          autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <input id="rec-password" type="password" placeholder="Senha nova" autocomplete="new-password">
+        <p class="error" id="rec-error"></p>
+        <button class="btn-big" id="btn-recover">Trocar senha e entrar</button>
+        <button class="btn-ghost" id="btn-recover-back">Voltar</button>
+      </div>
+      <div id="acc-logged-in" hidden>
+        <p class="tagline" id="acc-who"></p>
+        <p class="muted" style="text-align:center">Teu código de recuperação é o que salva
+          a conta se tu esquecer a senha. Perdeu o código? Gera outro — o antigo para de valer.</p>
+        <p class="error" id="acc-logged-error"></p>
+        <button class="btn-big" id="btn-new-recovery">🔑 Gerar novo código</button>
+      </div>
       <button class="btn-ghost" id="btn-ranking">🏆 Ranking</button>
-      <p class="muted" style="text-align:center">Sem conta dá pra jogar, mas o progresso fica só neste aparelho.</p>
     </div></div>
   </section>
 
@@ -573,6 +607,20 @@
     <h2 id="notice-title">Recado</h2>
     <p class="notice-msg" id="notice-msg"></p>
     <div class="notice-actions" id="notice-actions"></div>
+  </div>
+</div>
+
+<!-- CÓDIGO DE RECUPERAÇÃO (mostra uma vez, pra guardar) -->
+<div class="overlay notice" id="overlay-recovery" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+  <div class="box">
+    <div class="notice-icon" aria-hidden="true">🔑</div>
+    <h2 id="recovery-title">Guarda esse código!</h2>
+    <div class="recovery-code" id="recovery-code">TORRE01</div>
+    <p class="notice-msg" id="recovery-msg">Se esquecer a senha, é com ele que tu recupera a conta.</p>
+    <div class="notice-actions">
+      <button class="btn-big" id="btn-copy-recovery">📋 Copiar código</button>
+      <button class="btn-ghost" id="btn-close-recovery">Já guardei</button>
+    </div>
   </div>
 </div>
 
@@ -883,12 +931,15 @@ function renderMenu() {
             `stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
             `progresso salvo</span>` +
         `</span>` +
+        `<button class="btn-account-code" id="btn-account-code" type="button" ` +
+          `aria-label="Código de recuperação da conta">🔑 Código</button>` +
         `<button class="btn-account-exit" id="btn-account-exit" type="button" ` +
           `aria-label="Sair da conta">` +
           `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4` +
           `M14 8l4 4-4 4M18 12H9" fill="none" stroke="currentColor" stroke-width="2.2" ` +
           `stroke-linecap="round" stroke-linejoin="round"/></svg>Sair</button>` +
       `</div>`;
+    $('btn-account-code').onclick = () => { renderAccount(); show('screen-account'); };
     $('btn-account-exit').onclick = async () => {
       const sair = await gameConfirm('Sair da conta neste aparelho? Teu progresso continua salvo na conta.',
         'Sair da conta', '👋', 'Sair', 'Ficar', true);
@@ -906,7 +957,7 @@ function renderMenu() {
           `<span class="menu-row-title">Minha conta</span>` +
           `<span class="menu-row-sub">Entrar ou criar conta · salvar progresso</span>` +
         `</span>${chevronIcon}</button>`;
-    $('btn-account').onclick = () => show('screen-account');
+    $('btn-account').onclick = () => { renderAccount(); show('screen-account'); };
   }
   // Fases: só liberadas aparecem; bloqueadas escondidas (regra do Flávio).
   const grid = $('ui-phases'); grid.innerHTML = '';
@@ -1137,7 +1188,7 @@ $('btn-ranking').onclick = async () => {
   } catch (e) { $('ranking-list').innerHTML = `<p class="muted">${e.message}</p>`; }
 };
 async function openChest() {
-  if (!token) { show('screen-account'); return; }
+  if (!token) { renderAccount(); show('screen-account'); return; }
   try {
     const r = await api('/api/chest', { method:'POST', body:'{}' });
     applyState(r.state); renderShop();
@@ -1146,19 +1197,113 @@ async function openChest() {
 }
 
 /* ================= conta ================= */
+/* Código de recuperação simples (TORRE01, TORRE02...): aparece uma vez
+   ao criar a conta, ao logar conta antiga, ao recuperar a senha e ao
+   gerar novo — sempre com botão de copiar pra guardar fácil. */
+let recoveryClose = null;
+function showRecoveryCode(code, title = 'Guarda esse código!',
+    message = 'Se esquecer a senha, é com ele que tu recupera a conta.') {
+  return new Promise(resolve => {
+    $('recovery-title').textContent = title;
+    $('recovery-code').textContent = code;
+    $('recovery-msg').textContent = message;
+    const copyBtn = $('btn-copy-recovery');
+    copyBtn.textContent = '📋 Copiar código';
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        copyBtn.textContent = 'Copiado! ✓';
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = code; document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); copyBtn.textContent = 'Copiado! ✓'; }
+        catch { copyBtn.textContent = 'Anota aí: ' + code; }
+        ta.remove();
+      }
+    };
+    recoveryClose = () => {
+      $('overlay-recovery').classList.remove('active');
+      recoveryClose = null;
+      resolve();
+    };
+    $('btn-close-recovery').onclick = recoveryClose;
+    $('overlay-recovery').classList.add('active');
+  });
+}
+function renderAccount() {
+  $('acc-logged-out').hidden = !!token;
+  $('acc-recover').hidden = true;
+  $('acc-logged-in').hidden = !token;
+  if (token) $('acc-who').textContent = `Tu tá logado como ${nickname} 👤`;
+  $('acc-error').textContent = '';
+  $('rec-error').textContent = '';
+  $('acc-logged-error').textContent = '';
+}
+async function finishAccount(r, codeTitle, codeMessage) {
+  token = r.token; nickname = r.nickname;
+  selectedPhase = Math.min(r.state.unlockedPhase, 25);
+  applyState(r.state); saveLocal(); show('screen-menu');
+  if (r.recoveryCode) await showRecoveryCode(r.recoveryCode, codeTitle, codeMessage);
+}
 async function accountAction(path) {
   $('acc-error').textContent = '';
   try {
     const r = await api(path, { method:'POST', body: JSON.stringify({
       nickname: $('acc-nickname').value.trim(),
       password: $('acc-password').value }) });
-    token = r.token; nickname = r.nickname;
-    selectedPhase = Math.min(r.state.unlockedPhase, 25);
-    applyState(r.state); saveLocal(); show('screen-menu');
+    await finishAccount(r,
+      path === '/api/register' ? 'Guarda esse código!' : 'Teu código de recuperação');
   } catch (e) { $('acc-error').textContent = e.message; }
 }
 $('btn-login').onclick = () => accountAction('/api/login');
 $('btn-register').onclick = () => accountAction('/api/register');
+$('btn-forgot').onclick = () => {
+  $('acc-logged-out').hidden = true;
+  $('acc-recover').hidden = false;
+  $('rec-nickname').value = $('acc-nickname').value.trim();
+  $('rec-error').textContent = '';
+};
+$('btn-recover-back').onclick = () => renderAccount();
+$('btn-recover').onclick = async () => {
+  $('rec-error').textContent = '';
+  try {
+    const r = await api('/api/recover', { method:'POST', body: JSON.stringify({
+      nickname: $('rec-nickname').value.trim(),
+      code: $('rec-code').value.trim(),
+      password: $('rec-password').value }) });
+    $('rec-code').value = ''; $('rec-password').value = '';
+    await finishAccount(r, 'Senha trocada! 🎉',
+      'Guarda o código novo: o antigo não serve mais.');
+  } catch (e) { $('rec-error').textContent = e.message; }
+};
+$('btn-new-recovery').onclick = async () => {
+  $('acc-logged-error').textContent = '';
+  const ok = await gameConfirm(
+    'Gerar um código novo? O código antigo para de valer na hora.',
+    'Novo código', '🔑', 'Gerar novo', 'Cancelar');
+  if (!ok) return;
+  try {
+    const r = await api('/api/recovery/new', { method:'POST', body:'{}' });
+    await showRecoveryCode(r.recoveryCode, 'Teu código novo!',
+      'Guarda esse: o antigo não serve mais.');
+  } catch (e) { $('acc-logged-error').textContent = e.message; }
+};
+/* Já abriu logado com conta antiga (sem código)? Emite e mostra uma vez. */
+if (token) {
+  api('/api/recovery/ensure', { method:'POST', body:'{}' })
+    .then(r => {
+      if (!r.recoveryCode) return;
+      // Espera voltar pro menu: código não pipoca no meio da partida.
+      const tryShow = () => {
+        if (document.querySelector('#screen-menu.active')) {
+          showRecoveryCode(r.recoveryCode, 'Teu código de recuperação');
+        } else setTimeout(tryShow, 2000);
+      };
+      tryShow();
+    })
+    .catch(() => { /* offline: tenta na próxima abertura */ });
+}
 
 /* ================= loja ================= */
 let shopTab = 'powerups';
@@ -1524,7 +1669,7 @@ function animatePreview(cv, visual) {
 }
 async function buyWithCoins(item) {
   if (item.premiumOnly && !state.premium) { openShop('coins'); return; }
-  if (!token) { show('screen-account'); return; }
+  if (!token) { renderAccount(); show('screen-account'); return; }
   try {
     const r = await api('/api/buy-with-coins', { method:'POST',
       body: JSON.stringify({ itemId: item.id }) });
@@ -1542,7 +1687,7 @@ function stopPayTimers() {
   payPoll = null; payCountdown = null;
 }
 async function startPurchase(product, opts = {}) {
-  if (!token) { show('screen-account'); return; }
+  if (!token) { renderAccount(); show('screen-account'); return; }
   const overlay = $('overlay-pay'), text = $('pay-text'), actions = $('pay-actions');
   overlay.classList.add('active');
   stopPayTimers();

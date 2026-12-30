@@ -51,6 +51,82 @@ function clientIpHash(req) {
   if (!ip) return null;
   return crypto.createHash('sha256').update('torre-maluca-feedback:' + ip).digest('hex');
 }
+
+/* ================= recuperação de senha =================
+   Código simples e sequencial (TORRE01, TORRE02...), como o Flávio pediu.
+   Como ele é previsível, a proteção é a trava contra chute: erro conta
+   por conta E por IP, e o bloqueio cresce a cada erro depois do limite
+   (15 min, 30 min, 1 h... até 24 h na conta). Quem sabe a senha entra
+   normal e gera código novo, o que limpa a trava da conta — o jogador
+   legítimo nunca fica preso pra sempre. Erro é sempre genérico: não
+   revela se o apelido existe (a trava é por apelido hasheado, exista
+   a conta ou não, e apelido inexistente confere contra um hash falso). */
+const RECOVERY_ACCOUNT_MAX_FAILS = 5;
+const RECOVERY_IP_MAX_FAILS = 15;
+const RECOVERY_DECAY_MS = 24 * 60 * 60 * 1000; // erro velho (>24 h) zera a contagem
+let dummyRecoveryHash = null;
+function recoveryGuardKeys(req, nickname) {
+  const acct = 'acct:' + crypto.createHash('sha256')
+    .update('torre-maluca-recovery:' + String(nickname || '').trim().toLowerCase())
+    .digest('hex');
+  const ipHash = clientIpHash(req);
+  return { acct, ip: ipHash ? 'ip:' + ipHash : null };
+}
+function freshGuard(guard, now) {
+  if (!guard) return { fails: 0, lockedUntil: null, lastFailAt: null };
+  const locked = guard.lockedUntil && guard.lockedUntil > now;
+  if (!locked && guard.lastFailAt && now - guard.lastFailAt > RECOVERY_DECAY_MS) {
+    return { fails: 0, lockedUntil: null, lastFailAt: null };
+  }
+  return guard;
+}
+async function recoveryLockRemainingMs(keys, now) {
+  let remaining = 0;
+  for (const key of [keys.acct, keys.ip]) {
+    if (!key) continue;
+    const guard = freshGuard(await db.getRecoveryGuard(key), now);
+    if (guard.lockedUntil && guard.lockedUntil > now) {
+      remaining = Math.max(remaining, guard.lockedUntil - now);
+    }
+  }
+  return remaining;
+}
+async function recordRecoveryFailure(key, maxFails, baseLockMs, capLockMs, now) {
+  if (!key) return 0;
+  const guard = freshGuard(await db.getRecoveryGuard(key), now);
+  guard.fails += 1;
+  guard.lastFailAt = now;
+  if (guard.fails >= maxFails) {
+    const lockMs = Math.min(capLockMs,
+      baseLockMs * 2 ** (guard.fails - maxFails));
+    guard.lockedUntil = now + lockMs;
+  }
+  await db.saveRecoveryGuard(key, guard);
+  return guard.lockedUntil && guard.lockedUntil > now
+    ? guard.lockedUntil - now : 0;
+}
+function recoveryLockedResponse(res, remainingMs) {
+  const minutes = Math.max(1, Math.ceil(remainingMs / 60000));
+  const wait = minutes >= 60
+    ? `${Math.ceil(minutes / 60)} h` : `${minutes} min`;
+  return send(res, 429, {
+    error: `Muitas tentativas erradas. Espera ${wait} e tenta de novo.`,
+  });
+}
+/** Emite o próximo código da sequência e grava só o hash dele. */
+async function issueRecoveryCode(playerId) {
+  const code = auth.formatRecoveryCode(await db.nextRecoverySeq());
+  await db.setPlayerRecovery(playerId, auth.hashRecoveryCode(code));
+  return code;
+}
+/** Conta antiga sem código ganha o dela ao logar (mostra uma vez só). */
+async function ensureRecoveryCode(player) {
+  if (player.recoveryHash) return null;
+  const code = auth.formatRecoveryCode(await db.nextRecoverySeq());
+  const saved = await db.setPlayerRecoveryIfMissing(
+    player.id, auth.hashRecoveryCode(code));
+  return saved ? code : null;
+}
 /**
  * Leitura dos feedbacks é só do dono: chave definida na variável de
  * ambiente OWNER_KEY da hospedagem (nunca no código). Aceita o cabeçalho
@@ -289,15 +365,20 @@ const routes = {
     if (await db.getPlayerByNickname(name)) {
       return send(res, 409, { error: 'Esse apelido já existe. Entre com sua senha ou escolha outro.' });
     }
+    // Código de recuperação da conta nova: próximo da sequência
+    // (TORRE01, TORRE02...). Só o hash fica guardado; o código puro
+    // vai nesta resposta pra tela mostrar uma vez e o jogador guardar.
+    const recoveryCode = auth.formatRecoveryCode(await db.nextRecoverySeq());
     const player = {
       id: crypto.randomUUID(), nickname: name,
       passHash: auth.hashPassword(String(password)),
+      recoveryHash: auth.hashRecoveryCode(recoveryCode),
       state: S.defaultState(),
     };
     await db.createPlayer(player);
     send(res, 201, {
       token: await auth.signToken(player.id), nickname: name,
-      state: S.publicState(player.state),
+      state: S.publicState(player.state), recoveryCode,
     });
   },
 
@@ -307,16 +388,90 @@ const routes = {
     if (!player || !auth.verifyPassword(String(password || ''), player.passHash)) {
       return send(res, 401, { error: 'Apelido ou senha errados.' });
     }
+    // Conta antiga, de antes do código existir: ganha o dela agora e
+    // a tela mostra uma vez pra guardar.
+    const recoveryCode = await ensureRecoveryCode(player);
     send(res, 200, {
       token: await auth.signToken(player.id), nickname: player.nickname,
       state: S.publicState(player.state),
+      ...(recoveryCode ? { recoveryCode } : {}),
+    });
+  },
+
+  // Esqueceu a senha: apelido + código de recuperação + senha nova.
+  // Acertou: troca a senha, já entra e recebe código novo (o usado
+  // não serve de novo). Errou: erro genérico e conta na trava.
+  'POST /api/recover': async (req, res) => {
+    const { nickname, code, password } = await readBody(req);
+    const name = String(nickname || '').trim();
+    if (String(password || '').length < 4) {
+      return send(res, 400, { error: 'Senha nova precisa ter pelo menos 4 caracteres.' });
+    }
+    const now = Date.now();
+    const keys = recoveryGuardKeys(req, name);
+    const lockedMs = await recoveryLockRemainingMs(keys, now);
+    if (lockedMs > 0) return recoveryLockedResponse(res, lockedMs);
+
+    const player = name ? await db.getPlayerByNickname(name) : null;
+    if (!dummyRecoveryHash) dummyRecoveryHash = auth.hashRecoveryCode('TORRE00');
+    const ok = auth.verifyRecoveryCode(
+      code, (player && player.recoveryHash) || dummyRecoveryHash);
+    if (!player || !player.recoveryHash || !ok) {
+      const acctLock = await recordRecoveryFailure(keys.acct,
+        RECOVERY_ACCOUNT_MAX_FAILS, 15 * 60 * 1000, 24 * 60 * 60 * 1000, now);
+      const ipLock = await recordRecoveryFailure(keys.ip,
+        RECOVERY_IP_MAX_FAILS, 30 * 60 * 1000, 6 * 60 * 60 * 1000, now);
+      const lockMs = Math.max(acctLock, ipLock);
+      if (lockMs > 0) return recoveryLockedResponse(res, lockMs);
+      return send(res, 401, { error: 'Apelido ou código errados.' });
+    }
+
+    const recoveryCode = auth.formatRecoveryCode(await db.nextRecoverySeq());
+    const swapped = await db.replacePasswordIfRecoveryMatches(
+      player.id, player.recoveryHash,
+      auth.hashPassword(String(password)),
+      auth.hashRecoveryCode(recoveryCode));
+    if (!swapped) { // código já usado em outra tentativa ao mesmo tempo
+      return send(res, 401, { error: 'Apelido ou código errados.' });
+    }
+    await db.clearRecoveryGuard(keys.acct);
+    if (keys.ip) await db.clearRecoveryGuard(keys.ip);
+    send(res, 200, {
+      token: await auth.signToken(player.id), nickname: player.nickname,
+      state: S.publicState(player.state), recoveryCode,
+    });
+  },
+
+  // Logado gera código novo (perdeu o antigo): segue a sequência,
+  // o antigo para de valer e a trava da conta é limpa.
+  'POST /api/recovery/new': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const recoveryCode = await issueRecoveryCode(player.id);
+    const keys = recoveryGuardKeys(req, player.nickname);
+    await db.clearRecoveryGuard(keys.acct);
+    send(res, 200, { recoveryCode });
+  },
+
+  // App aberto já logado (conta antiga): se ainda não tem código,
+  // emite e devolve pra mostrar uma vez; se já tem, não devolve nada.
+  'POST /api/recovery/ensure': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const recoveryCode = await ensureRecoveryCode(player);
+    send(res, 200, {
+      hasRecoveryCode: true,
+      ...(recoveryCode ? { recoveryCode } : {}),
     });
   },
 
   'GET /api/me': async (req, res) => {
     const player = await requirePlayer(req, res);
     if (!player) return;
-    send(res, 200, { nickname: player.nickname, state: S.publicState(player.state) });
+    send(res, 200, {
+      nickname: player.nickname, state: S.publicState(player.state),
+      hasRecoveryCode: !!player.recoveryHash,
+    });
   },
 
   'POST /api/sync': async (req, res) => {

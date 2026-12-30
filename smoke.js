@@ -94,7 +94,21 @@ const { PRODUCTS } = require('./catalog');
   assert.doesNotMatch(pageText, /👑 Premium|👤 \$\{nickname\}|💬 Feedback · conta pra gente/);
   assert.match(pageText, /\$\('ui-premium-btn'\)\.onclick = \(\) => openShop\('coins'\);/);
   assert.match(pageText, /\$\('btn-shop'\)\.onclick = \(\) => openShop\('powerups'\);/);
-  assert.match(pageText, /\$\('btn-account'\)\.onclick = \(\) => show\('screen-account'\);/);
+  assert.match(pageText, /\$\('btn-account'\)\.onclick = \(\) => \{ renderAccount\(\); show\('screen-account'\); \};/);
+  // recuperação de senha: código simples sequencial (TORRE01...),
+  // tela de guardar com copiar, esqueci minha senha e gerar novo logado
+  assert.match(pageText, /id="btn-forgot"/);
+  assert.match(pageText, /Esqueci minha senha/);
+  assert.match(pageText, /id="overlay-recovery"/);
+  assert.match(pageText, /Guarda esse código!/);
+  assert.match(pageText, /Se esquecer a senha, é com ele que tu recupera a conta\./);
+  assert.match(pageText, /id="btn-copy-recovery"/);
+  assert.match(pageText, /placeholder="Código, ex\.: TORRE01"/);
+  assert.match(pageText, /id="btn-new-recovery"/);
+  assert.match(pageText, /api\('\/api\/recover'/);
+  assert.match(pageText, /api\('\/api\/recovery\/new'/);
+  assert.match(pageText, /api\('\/api\/recovery\/ensure'/);
+  assert.match(pageText, /id="btn-account-code"/);
   assert.match(pageText, /\$\('btn-account-exit'\)\.onclick = async \(\) => \{/);
   assert.match(pageText, /\$\('btn-feedback'\)\.onclick = \(\) => \{/);
   console.log('ok página inicial');
@@ -116,6 +130,136 @@ const { PRODUCTS } = require('./catalog');
     body: JSON.stringify({ nickname: 'TesteTorre', password: '1234' }) });
   assert.equal(login.status, 200);
   console.log('ok conta (cadastro/login, 120 moedas, 5 vidas)');
+
+  // ---- recuperação de senha: código sequencial TORRE01, TORRE02... ----
+  const authLib = require('./auth');
+  assert.equal(reg.body.recoveryCode, 'TORRE01'); // primeira conta da sequência
+  assert.equal(login.body.recoveryCode, undefined); // quem já tem não vê de novo
+  // formato cresce natural quando o número ficar grande
+  assert.equal(authLib.formatRecoveryCode(100), 'TORRE100');
+  assert.equal(authLib.formatRecoveryCode(1000), 'TORRE1000');
+  assert.equal(authLib.normalizeRecoveryCode('torre 01000'), 'TORRE1000');
+  assert.equal(authLib.normalizeRecoveryCode('TORRE-7'), 'TORRE07');
+  // servidor guarda só o hash, nunca o código puro
+  const storedTorre = await db.getPlayerByNickname('TesteTorre');
+  assert.match(storedTorre.recoveryHash, /^[0-9a-f]+:[0-9a-f]+$/);
+  assert.ok(!fs.readFileSync(dataFile, 'utf8').includes('TORRE01'));
+
+  const regRec = await j('/api/register', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteRecupera', password: 'senha1' }) });
+  assert.equal(regRec.status, 201, JSON.stringify(regRec.body));
+  assert.equal(regRec.body.recoveryCode, 'TORRE02');
+  const ipRec = { 'x-forwarded-for': '10.0.0.1' };
+  // código errado e apelido inexistente: mesmo erro genérico, sem revelar
+  const wrongCode = await j('/api/recover', { method: 'POST', headers: ipRec,
+    body: JSON.stringify({ nickname: 'TesteRecupera', code: 'TORRE99', password: 'senha2' }) });
+  assert.equal(wrongCode.status, 401);
+  const noSuch = await j('/api/recover', { method: 'POST', headers: ipRec,
+    body: JSON.stringify({ nickname: 'NinguemAqui', code: 'TORRE01', password: 'senha2' }) });
+  assert.equal(noSuch.status, 401);
+  assert.equal(noSuch.body.error, wrongCode.body.error);
+  // código certo (aceita "torre 02"): troca a senha, entra e ganha código novo
+  const recovered = await j('/api/recover', { method: 'POST', headers: ipRec,
+    body: JSON.stringify({ nickname: 'TesteRecupera', code: 'torre 02', password: 'senha2' }) });
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.equal(recovered.body.recoveryCode, 'TORRE03'); // sequência segue
+  const authRec = { Authorization: 'Bearer ' + recovered.body.token };
+  const meRec = await j('/api/me', { headers: authRec });
+  assert.equal(meRec.body.hasRecoveryCode, true);
+  const oldPass = await j('/api/login', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteRecupera', password: 'senha1' }) });
+  assert.equal(oldPass.status, 401); // senha antiga não vale mais
+  const newPass = await j('/api/login', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteRecupera', password: 'senha2' }) });
+  assert.equal(newPass.status, 200);
+  assert.equal(newPass.body.recoveryCode, undefined);
+  // código usado não reutiliza
+  const reuse = await j('/api/recover', { method: 'POST', headers: ipRec,
+    body: JSON.stringify({ nickname: 'TesteRecupera', code: 'TORRE02', password: 'senha3' }) });
+  assert.equal(reuse.status, 401);
+  // logado gera código novo: segue a sequência e invalida o anterior
+  const genNew = await j('/api/recovery/new', { method: 'POST', headers: authRec, body: '{}' });
+  assert.equal(genNew.status, 200, JSON.stringify(genNew.body));
+  assert.equal(genNew.body.recoveryCode, 'TORRE04');
+  const oldCode = await j('/api/recover', { method: 'POST', headers: ipRec,
+    body: JSON.stringify({ nickname: 'TesteRecupera', code: 'TORRE03', password: 'senha3' }) });
+  assert.equal(oldCode.status, 401);
+
+  // conta antiga (sem código): ganha o dela ao logar, mostra uma vez só
+  await db.createPlayer({
+    id: 'conta-antiga-1', nickname: 'ContaAntiga',
+    passHash: authLib.hashPassword('1234'),
+    state: JSON.parse(JSON.stringify(reg.body.state)),
+  });
+  const oldLogin = await j('/api/login', { method: 'POST',
+    body: JSON.stringify({ nickname: 'ContaAntiga', password: '1234' }) });
+  assert.equal(oldLogin.status, 200, JSON.stringify(oldLogin.body));
+  assert.equal(oldLogin.body.recoveryCode, 'TORRE05');
+  const oldLogin2 = await j('/api/login', { method: 'POST',
+    body: JSON.stringify({ nickname: 'ContaAntiga', password: '1234' }) });
+  assert.equal(oldLogin2.body.recoveryCode, undefined);
+  // conta antiga já logada no app: ensure emite uma vez e depois não repete
+  await db.createPlayer({
+    id: 'conta-antiga-2', nickname: 'ContaAntiga2',
+    passHash: authLib.hashPassword('1234'),
+    state: JSON.parse(JSON.stringify(reg.body.state)),
+  });
+  const authOld2 = { Authorization: 'Bearer ' + await authLib.signToken('conta-antiga-2') };
+  const ensured = await j('/api/recovery/ensure',
+    { method: 'POST', headers: authOld2, body: '{}' });
+  assert.equal(ensured.body.recoveryCode, 'TORRE06');
+  const ensured2 = await j('/api/recovery/ensure',
+    { method: 'POST', headers: authOld2, body: '{}' });
+  assert.equal(ensured2.body.recoveryCode, undefined);
+  assert.equal(ensured2.body.hasRecoveryCode, true);
+  console.log('ok recuperação (TORRE01/02 sequencial, troca senha, sem reuso, conta antiga)');
+
+  // trava contra chute por conta: 5 erros bloqueiam até o código certo;
+  // quem sabe a senha entra, gera código novo e destrava
+  const regLock = await j('/api/register', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteTrava', password: 'senha1' }) });
+  assert.equal(regLock.body.recoveryCode, 'TORRE07');
+  const ipLock = { 'x-forwarded-for': '10.0.0.9' };
+  for (let i = 1; i <= 5; i++) {
+    const attempt = await j('/api/recover', { method: 'POST', headers: ipLock,
+      body: JSON.stringify({ nickname: 'TesteTrava', code: 'TORRE99', password: 'senha2' }) });
+    assert.equal(attempt.status, i < 5 ? 401 : 429,
+      'tentativa ' + i + ': ' + JSON.stringify(attempt.body));
+  }
+  const lockedRight = await j('/api/recover', { method: 'POST', headers: ipLock,
+    body: JSON.stringify({ nickname: 'TesteTrava', code: 'TORRE07', password: 'senha2' }) });
+  assert.equal(lockedRight.status, 429); // nem o certo passa durante a trava
+  assert.match(lockedRight.body.error, /Muitas tentativas/);
+  const lockLogin = await j('/api/login', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteTrava', password: 'senha1' }) });
+  assert.equal(lockLogin.status, 200); // login com senha não é afetado
+  const authLock = { Authorization: 'Bearer ' + lockLogin.body.token };
+  const genUnlock = await j('/api/recovery/new',
+    { method: 'POST', headers: authLock, body: '{}' });
+  assert.equal(genUnlock.body.recoveryCode, 'TORRE08');
+  const afterUnlock = await j('/api/recover', { method: 'POST', headers: ipLock,
+    body: JSON.stringify({ nickname: 'TesteTrava', code: 'TORRE08', password: 'senha2' }) });
+  assert.equal(afterUnlock.status, 200, JSON.stringify(afterUnlock.body));
+  assert.equal(afterUnlock.body.recoveryCode, 'TORRE09');
+
+  // trava por IP: 15 erros do mesmo aparelho bloqueiam aquele IP,
+  // mas de outro IP o código certo continua funcionando
+  const ipBad = { 'x-forwarded-for': '10.0.0.10' };
+  for (let i = 1; i <= 15; i++) {
+    const attempt = await j('/api/recover', { method: 'POST', headers: ipBad,
+      body: JSON.stringify({ nickname: 'Chute' + i, code: 'TORRE99', password: 'senha2' }) });
+    assert.equal(attempt.status, i < 15 ? 401 : 429,
+      'chute IP ' + i + ': ' + JSON.stringify(attempt.body));
+  }
+  const ipLockedRight = await j('/api/recover', { method: 'POST', headers: ipBad,
+    body: JSON.stringify({ nickname: 'TesteTrava', code: 'TORRE09', password: 'senha3' }) });
+  assert.equal(ipLockedRight.status, 429);
+  const otherIp = await j('/api/recover',
+    { method: 'POST', headers: { 'x-forwarded-for': '10.0.0.11' },
+      body: JSON.stringify({ nickname: 'TesteTrava', code: 'TORRE09', password: 'senha3' }) });
+  assert.equal(otherIp.status, 200, JSON.stringify(otherIp.body));
+  assert.equal(otherIp.body.recoveryCode, 'TORRE10');
+  console.log('ok trava anti-chute (conta 5 erros, IP 15 erros, legítimo destrava)');
 
   // loja com preços oficiais
   const shop = await j('/api/shop');
@@ -809,9 +953,13 @@ const { PRODUCTS } = require('./catalog');
           if (id === 'ui-phases' && v === '') this.children = [];
           if (id === 'menu-account') {
             delete els['btn-account']; delete els['btn-account-exit'];
+            delete els['btn-account-code'];
             if (v.includes('id="btn-account"')) els['btn-account'] = makeEl('btn-account');
             if (v.includes('id="btn-account-exit"')) {
               els['btn-account-exit'] = makeEl('btn-account-exit');
+            }
+            if (v.includes('id="btn-account-code"')) {
+              els['btn-account-code'] = makeEl('btn-account-code');
             }
           }
         },
@@ -843,6 +991,7 @@ const { PRODUCTS } = require('./catalog');
       gameConfirm: async () => { calls.confirm++; return true; },
       localStorage: { removeItem: k => calls.removed.push(k) },
       show: id => calls.show.push(id),
+      renderAccount: () => {},
       openShop: tab => calls.shop.push(tab),
       saveLocal: () => {}, sync: () => {},
     };
@@ -865,6 +1014,10 @@ const { PRODUCTS } = require('./catalog');
     els['btn-feedback'].onclick();
     assert.deepEqual(calls.shop, ['coins', 'powerups']);
     assert.deepEqual(calls.show, ['screen-feedback']);
+    // botão Código (logado) abre a tela da conta pra gerar novo código
+    assert.ok(els['btn-account-code'], 'botão de código na conta logada');
+    els['btn-account-code'].onclick();
+    assert.deepEqual(calls.show, ['screen-feedback', 'screen-account']);
     // sair pede confirmação, limpa a conta e o menu vira chamada de login
     await els['btn-account-exit'].onclick();
     assert.equal(calls.confirm, 1);
@@ -873,7 +1026,8 @@ const { PRODUCTS } = require('./catalog');
     assert.match(elForMenu('menu-account').innerHTML, /Minha conta/);
     assert.match(elForMenu('menu-account').innerHTML, /salvar progresso/);
     els['btn-account'].onclick();
-    assert.deepEqual(calls.show, ['screen-feedback', 'screen-account']);
+    assert.deepEqual(calls.show,
+      ['screen-feedback', 'screen-account', 'screen-account']);
     // Premium ativo: estado próprio (sem cara de compra) e apelido escapado
     menuSandbox.state.premium = true;
     menuSandbox.token = 'tok'; menuSandbox.nickname = '<b>Fsg</b>';

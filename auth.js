@@ -14,6 +14,33 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(candidate, Buffer.from(hash, 'hex'));
 }
 
+/**
+ * Código de recuperação simples e sequencial, do jeito que o Flávio pediu:
+ * TORRE01, TORRE02, TORRE03... e cresce natural (TORRE100, TORRE1000...).
+ * O número vem da sequência do banco (db.nextRecoverySeq); aqui só
+ * formata/normaliza e faz hash — o código puro nunca fica guardado.
+ */
+function formatRecoveryCode(seq) {
+  return 'TORRE' + String(Math.floor(Number(seq))).padStart(2, '0');
+}
+/** Aceita "torre 01", "TORRE-1", "01"... e devolve o formato oficial. */
+function normalizeRecoveryCode(input) {
+  const clean = String(input || '').toUpperCase().replace(/[\s-]/g, '');
+  const m = clean.match(/^(?:TORRE)?0*([0-9]+)$/);
+  if (!m) return null;
+  const seq = Number(m[1]);
+  if (!Number.isSafeInteger(seq) || seq < 1) return null;
+  return formatRecoveryCode(seq);
+}
+function hashRecoveryCode(code) {
+  return hashPassword(normalizeRecoveryCode(code) || String(code || ''));
+}
+function verifyRecoveryCode(code, stored) {
+  const normalized = normalizeRecoveryCode(code);
+  if (!normalized || !stored) return false;
+  return verifyPassword(normalized, stored);
+}
+
 let cachedSecret = null;
 async function sessionSecret() {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
@@ -49,4 +76,7 @@ async function verifyToken(token) {
   } catch { return null; }
 }
 
-module.exports = { hashPassword, verifyPassword, signToken, verifyToken };
+module.exports = {
+  hashPassword, verifyPassword, signToken, verifyToken,
+  formatRecoveryCode, normalizeRecoveryCode, hashRecoveryCode, verifyRecoveryCode,
+};

@@ -44,6 +44,15 @@ async function ensureSchema() {
         id TEXT PRIMARY KEY, player_id TEXT, nickname TEXT NOT NULL,
         rating INTEGER, message TEXT NOT NULL DEFAULT '', phase INTEGER,
         ip_hash TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+      // Recuperação de senha: só o HASH do código (TORRE01, TORRE02...)
+      // fica no jogador; o número sai da sequência em settings.
+      await p.query(`ALTER TABLE players
+        ADD COLUMN IF NOT EXISTS recovery_hash TEXT`);
+      // Trava contra chute de código: por conta (apelido) e por IP,
+      // sempre com chave hasheada, sem guardar apelido/IP em claro aqui.
+      await p.query(`CREATE TABLE IF NOT EXISTS recovery_guard (
+        key TEXT PRIMARY KEY, fails INTEGER NOT NULL DEFAULT 0,
+        locked_until TIMESTAMPTZ, last_fail_at TIMESTAMPTZ)`);
     })();
   }
   return schemaReady;
@@ -59,6 +68,7 @@ function readFile() {
   if (!d.orders) d.orders = {};
   if (!d.settings) d.settings = {};
   if (!Array.isArray(d.feedback)) d.feedback = [];
+  if (!d.recoveryGuard) d.recoveryGuard = {};
   return d;
 }
 function writeFile(d) { fs.writeFileSync(FILE, JSON.stringify(d, null, 2)); }
@@ -87,11 +97,116 @@ const db = {
     if (DATABASE_URL) {
       await ensureSchema();
       await getPool().query(
-        'INSERT INTO players (id, nickname, pass_hash, state) VALUES ($1,$2,$3,$4)',
-        [player.id, player.nickname, player.passHash, JSON.stringify(player.state)]);
+        'INSERT INTO players (id, nickname, pass_hash, state, recovery_hash) VALUES ($1,$2,$3,$4,$5)',
+        [player.id, player.nickname, player.passHash, JSON.stringify(player.state),
+          player.recoveryHash || null]);
       return player;
     }
     const d = readFile(); d.players[player.id] = player; writeFile(d); return player;
+  },
+  /**
+   * Próximo número da sequência do código de recuperação (1, 2, 3...).
+   * Atômico no Postgres (upsert com RETURNING trava a linha), pra duas
+   * contas criadas ao mesmo tempo nunca receberem o mesmo TORRE0X.
+   * Número consumido nunca é reutilizado, nem quando o código é trocado.
+   */
+  async nextRecoverySeq() {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        `INSERT INTO settings (key, value) VALUES ('recovery_seq', '1')
+         ON CONFLICT (key) DO UPDATE
+           SET value = (settings.value::bigint + 1)::text
+         RETURNING value`);
+      return Number(r.rows[0].value);
+    }
+    const d = readFile();
+    const next = (Number(d.settings.recovery_seq) || 0) + 1;
+    d.settings.recovery_seq = next;
+    writeFile(d);
+    return next;
+  },
+  /** Grava o hash do código novo (gerar outro invalida o antigo). */
+  async setPlayerRecovery(id, recoveryHash) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      await getPool().query(
+        'UPDATE players SET recovery_hash=$2 WHERE id=$1', [id, recoveryHash]);
+      return;
+    }
+    const d = readFile();
+    if (d.players[id]) { d.players[id].recoveryHash = recoveryHash; writeFile(d); }
+  },
+  /**
+   * Conta antiga (sem código) ganha o dela uma vez só: só grava se ainda
+   * estiver sem código. Retorna true só pra quem gravou — é esse que
+   * mostra o código pro jogador.
+   */
+  async setPlayerRecoveryIfMissing(id, recoveryHash) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        `UPDATE players SET recovery_hash=$2
+         WHERE id=$1 AND recovery_hash IS NULL RETURNING id`, [id, recoveryHash]);
+      return r.rowCount === 1;
+    }
+    const d = readFile();
+    const p = d.players[id];
+    if (!p || p.recoveryHash) return false;
+    p.recoveryHash = recoveryHash; writeFile(d);
+    return true;
+  },
+  /**
+   * Troca a senha usando o código: só vale se o hash guardado ainda for
+   * o mesmo que foi conferido (código usado não serve de novo, nem em
+   * duas tentativas ao mesmo tempo). Já grava o hash do código novo.
+   */
+  async replacePasswordIfRecoveryMatches(id, expectedHash, passHash, newRecoveryHash) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        `UPDATE players SET pass_hash=$3, recovery_hash=$4
+         WHERE id=$1 AND recovery_hash=$2 RETURNING id`,
+        [id, expectedHash, passHash, newRecoveryHash]);
+      return r.rowCount === 1;
+    }
+    const d = readFile();
+    const p = d.players[id];
+    if (!p || p.recoveryHash !== expectedHash) return false;
+    p.passHash = passHash; p.recoveryHash = newRecoveryHash; writeFile(d);
+    return true;
+  },
+  /** Trava contra chute de código (chave hasheada: conta ou IP). */
+  async getRecoveryGuard(key) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        'SELECT * FROM recovery_guard WHERE key=$1', [key]);
+      return r.rows[0] ? rowToRecoveryGuard(r.rows[0]) : null;
+    }
+    return readFile().recoveryGuard[key] || null;
+  },
+  async saveRecoveryGuard(key, guard) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      await getPool().query(
+        `INSERT INTO recovery_guard (key, fails, locked_until, last_fail_at)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (key) DO UPDATE SET fails=$2, locked_until=$3, last_fail_at=$4`,
+        [key, guard.fails,
+          guard.lockedUntil ? new Date(guard.lockedUntil) : null,
+          guard.lastFailAt ? new Date(guard.lastFailAt) : null]);
+      return;
+    }
+    const d = readFile(); d.recoveryGuard[key] = guard; writeFile(d);
+  },
+  async clearRecoveryGuard(key) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      await getPool().query('DELETE FROM recovery_guard WHERE key=$1', [key]);
+      return;
+    }
+    const d = readFile(); delete d.recoveryGuard[key]; writeFile(d);
   },
   async savePlayerState(id, state) {
     if (DATABASE_URL) {
@@ -223,7 +338,18 @@ const db = {
 };
 
 function rowToPlayer(r) {
-  return { id: r.id, nickname: r.nickname, passHash: r.pass_hash, state: r.state };
+  return {
+    id: r.id, nickname: r.nickname, passHash: r.pass_hash, state: r.state,
+    recoveryHash: r.recovery_hash || r.recoveryHash || null,
+  };
+}
+function rowToRecoveryGuard(r) {
+  const ms = v => (v ? new Date(v).getTime() : null);
+  return {
+    fails: Number(r.fails) || 0,
+    lockedUntil: ms(r.locked_until),
+    lastFailAt: ms(r.last_fail_at),
+  };
 }
 function rowToOrder(r) {
   return {
