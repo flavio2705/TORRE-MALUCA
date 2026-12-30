@@ -24,6 +24,27 @@ app.get(['/', '/index.html'], (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
+// PWA instalável: manifesto, service worker e ícones (lista fechada,
+// nenhum outro arquivo do servidor é exposto).
+const PWA_FILES = {
+  '/manifest.webmanifest': 'application/manifest+json; charset=utf-8',
+  '/sw.js': 'text/javascript; charset=utf-8',
+  '/icon-192.png': 'image/png',
+  '/icon-512.png': 'image/png',
+  '/icon-maskable-512.png': 'image/png',
+  '/apple-touch-icon.png': 'image/png',
+};
+app.get(Object.keys(PWA_FILES), (req, res) => {
+  res.set('Content-Type', PWA_FILES[req.path]);
+  // sw.js e manifesto sempre frescos, para atualização do app chegar;
+  // ícones podem ficar em cache por uma semana.
+  res.set('Cache-Control', req.path.endsWith('.png')
+    ? 'public, max-age=604800'
+    : 'no-cache');
+  if (req.path === '/sw.js') res.set('Service-Worker-Allowed', '/');
+  res.sendFile(path.join(__dirname, req.path.slice(1)));
+});
+
 app.use((req, res) => {
   res.status(404).send('Não encontrado');
 });

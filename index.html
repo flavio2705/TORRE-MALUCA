@@ -4,6 +4,26 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Torre Maluca</title>
+<meta name="description" content="Empilha os blocos balançando no guindaste, vence as 25 fases e não deixa a torre cair!">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#141a3d">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Torre Maluca">
+<script>
+  // Guarda o convite de instalação assim que o navegador oferecer,
+  // para o botão "Baixar o app" do menu disparar quando o jogador tocar.
+  window.__tmInstallPrompt = null;
+  addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    window.__tmInstallPrompt = e;
+    const b = document.getElementById('btn-install');
+    if (b) b.hidden = false;
+  });
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
@@ -78,6 +98,7 @@
     padding:13px; margin:8px 0 0; font-family:'Fredoka',sans-serif; font-weight:600; font-size:16.5px;
     background:var(--card); color:var(--text); border:2.5px solid var(--card-line); border-radius:17px; }
   .btn-ghost:active{ transform:scale(.97); }
+  .btn-ghost[hidden]{ display:none; }
   .btn{ padding:10px 14px; background:var(--card); color:var(--text);
     border:2.5px solid var(--card-line); border-radius:14px; font-family:'Fredoka',sans-serif; font-weight:600; }
   .btn:active{ transform:scale(.97); }
@@ -323,6 +344,7 @@
       <button class="btn-ghost" id="btn-shop">🛍️ Loja · Premium, visuais e power-ups</button>
       <div id="menu-account"></div>
       <button class="btn-ghost" id="btn-feedback">💬 Feedback · conta pra gente</button>
+      <button class="btn-ghost" id="btn-install" hidden>📲 Baixar o app · joga da tela inicial</button>
       <p class="menu-footer">Toque pra soltar · cada bloco tem sua manha: leia a cara e o material</p>
     </div></div>
   </section>
@@ -512,11 +534,19 @@ function show(id) {
   $('hud').classList.toggle('on', id === 'screen-game');
 }
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    ...options,
-    headers: { 'Content-Type':'application/json',
-      ...(token ? { Authorization:'Bearer ' + token } : {}), ...(options.headers||{}) },
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      ...options,
+      headers: { 'Content-Type':'application/json',
+        ...(token ? { Authorization:'Bearer ' + token } : {}), ...(options.headers||{}) },
+    });
+  } catch {
+    const e = new Error('Sem internet agora 📡 Dá pra jogar offline, mas conta, ' +
+      'loja e pagamento precisam de conexão. Tenta de novo quando voltar!');
+    e.offline = true;
+    throw e;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(data.error || 'Algo deu errado.'); e.data = data; throw e; }
   return data;
@@ -736,6 +766,63 @@ $('btn-send-feedback').onclick = async () => {
     btn.disabled = false; btn.textContent = 'Enviar feedback 💬';
   }
 };
+/* ================= baixar o app (PWA instalável) ================= */
+function isInstalledApp() {
+  return matchMedia('(display-mode: standalone)').matches
+    || navigator.standalone === true; // iPhone já instalado
+}
+function isIOSDevice() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+function updateInstallButton() {
+  const b = $('btn-install');
+  if (!b) return;
+  // Some se já é o app instalado; aparece no iPhone (instrução manual),
+  // quando o navegador ofereceu a instalação, ou como convite genérico.
+  b.hidden = isInstalledApp();
+}
+$('btn-install').onclick = async () => {
+  const promptEvent = window.__tmInstallPrompt;
+  if (promptEvent) {
+    promptEvent.prompt();
+    const choice = await promptEvent.userChoice.catch(() => null);
+    window.__tmInstallPrompt = null;
+    if (choice && choice.outcome === 'accepted') {
+      $('btn-install').hidden = true;
+      gameAlert('Pronto! O Torre Maluca tá na tua tela inicial, igualzinho a um app 🎉',
+        'App instalado!', '📲');
+    }
+    return;
+  }
+  if (isIOSDevice()) {
+    gameAlert('No iPhone é assim: toca no botão Compartilhar (o quadradinho com a ' +
+      'setinha pra cima, embaixo no Safari) e depois em ' +
+      '"Adicionar à Tela de Início". Pronto: o jogo vira app na tua tela! 🎉',
+      'Baixar o app', '📲');
+    return;
+  }
+  gameAlert('Toca no menu do navegador (os três pontinhos ⋮) e escolhe ' +
+    '"Instalar app" ou "Adicionar à tela inicial". Pronto: o jogo vira app ' +
+    'na tua tela! 🎉', 'Baixar o app', '📲');
+};
+addEventListener('appinstalled', () => {
+  window.__tmInstallPrompt = null;
+  updateInstallButton();
+});
+updateInstallButton();
+/* Service worker: abre rápido e joga offline; com internet, a página
+   sempre vem da rede (atualização chega na hora). */
+if ('serviceWorker' in navigator
+    && (location.protocol === 'https:' || location.hostname === 'localhost'
+        || location.hostname === '127.0.0.1')) {
+  addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' })
+      .then(reg => reg.update())
+      .catch(() => { /* sem service worker o jogo funciona igual */ });
+  });
+}
+
 $('btn-ranking').onclick = async () => {
   show('screen-ranking');
   try {
@@ -744,7 +831,7 @@ $('btn-ranking').onclick = async () => {
       `<div class="rank-row"><span>${i+1}. ${r.nickname}</span>
        <span>Fase ${r.phase} · ★ ${r.stars}</span></div>`).join('')
       : '<p class="muted">Ninguém venceu uma fase ainda. Seja o primeiro!</p>';
-  } catch { $('ranking-list').innerHTML = '<p class="muted">Não consegui carregar o ranking.</p>'; }
+  } catch (e) { $('ranking-list').innerHTML = `<p class="muted">${e.message}</p>`; }
 };
 async function openChest() {
   if (!token) { show('screen-account'); return; }
@@ -777,7 +864,8 @@ async function openShop(tab) {
   shopTab = tab || shopTab;
   show('screen-shop');
   if (!shopData.products.length) {
-    try { shopData = await api('/api/shop'); } catch { /* mantém vazio */ }
+    try { shopData = await api('/api/shop'); }
+    catch (e) { renderShop(); gameAlert(e.message, 'Ops!', '📡'); return; }
   }
   renderShop();
 }

@@ -1,1 +1,1 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"index.js":{"includeFiles":"index.html","maxDuration":30}}}
+{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"index.js":{"includeFiles":"{index.html,manifest.webmanifest,sw.js,icon-192.png,icon-512.png,icon-maskable-512.png,apple-touch-icon.png}","maxDuration":30}}}

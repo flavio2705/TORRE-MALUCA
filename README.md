@@ -6,21 +6,26 @@ código copia e cola direto na tela do jogo, sem entrar no Mercado Pago;
 cartão também dá) e o Premium/moedas liberam sozinhos na conta dele.
 Também tem **feedback dos jogadores**: botão "💬 Feedback" no menu, com
 estrelas e texto livre, salvo no banco pra você ler (passo 7).
+E o jogo é um **app instalável (PWA)**: botão "📲 Baixar o app" no menu
+instala na tela inicial do celular, abre em tela cheia e joga offline
+(conta, loja e pagamento precisam de internet).
 
-**Todos os arquivos ficam soltos, sem pasta nenhuma.** São estes 14:
+**Todos os arquivos ficam soltos, sem pasta nenhuma.** São estes 20:
 
 ```
 README.md   auth.js      catalog.js   db.js
 handler.js  index.html   index.js     mercadopago.js
 package.json  server.js  shop.js      smoke.js
-state.js    vercel.json
+state.js    vercel.json  manifest.webmanifest  sw.js
+icon-192.png  icon-512.png  icon-maskable-512.png
+apple-touch-icon.png
 ```
 
 ## 1. Trocar os arquivos no GitHub
 
 1. Descompacte o `torre-maluca-plano.zip` no celular.
 2. No repositório `TORRE-MALUCA`, toque em **Add file → Upload files**.
-3. Selecione **os 14 arquivos soltos** (não precisa criar pasta).
+3. Selecione **os 20 arquivos soltos** (não precisa criar pasta).
    Arquivo com o mesmo nome é substituído automaticamente.
 4. Toque em **Commit changes**.
 5. Se sobrar algum arquivo antigo que **não** esteja na lista acima,
@@ -107,6 +112,19 @@ texto, fase e data). Sem a chave, ninguém vê nada.
 🔒 Trate esse link como senha: não divulgue, não mande pra ninguém.
 Se aparecer "falta OWNER_KEY", a variável não foi salva ou faltou o
 Redeploy. Se aparecer "Chave do dono errada", confira a chave digitada.
+
+## 8. Baixar o jogo como app no celular
+
+O jogador abre o link do jogo e toca em **📲 Baixar o app** no menu:
+
+- **Android (Chrome):** aparece a janela de instalação; confirma e o
+  Torre Maluca entra na tela inicial, igual a um app da loja.
+- **iPhone (Safari):** o botão ensina o caminho — **Compartilhar →
+  Adicionar à Tela de Início**.
+
+Instalado, o jogo abre em tela cheia, com ícone próprio, e dá pra
+jogar sem internet. Conta, loja, Pix e feedback continuam precisando
+de conexão (sem internet, o jogo avisa com um recado).
 
 ---
 

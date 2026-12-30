@@ -395,6 +395,123 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(me.body.state.nextLifeAt, null);
   console.log('ok vidas (encher 200 moedas, recarga 120 min, relógio bate e some cheio)');
 
+
+  // ---- PWA instalável: manifesto, ícones, service worker ----
+  const pageHtml = await (await fetch(base + '/')).text();
+  assert.match(pageHtml, /rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(pageHtml, /name="theme-color" content="#141a3d"/);
+  assert.match(pageHtml, /id="btn-install"/);
+  assert.match(pageHtml, /beforeinstallprompt/);
+  assert.match(pageHtml, /Adicionar à Tela de Início/);
+  assert.match(pageHtml, /serviceWorker\.register\('\/sw\.js'/);
+  assert.match(pageHtml, /Sem internet agora/); // recado bonito de offline
+
+  const manifestRes = await fetch(base + '/manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type'), /application\/manifest\+json/);
+  const manifest = await manifestRes.json();
+  assert.equal(manifest.name, 'Torre Maluca');
+  assert.equal(manifest.short_name, 'Torre Maluca');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.orientation, 'portrait');
+  assert.equal(manifest.background_color, '#141a3d');
+  assert.equal(manifest.theme_color, '#141a3d');
+  const iconSizes = manifest.icons.map(i => i.sizes + ':' + i.purpose);
+  assert.ok(iconSizes.includes('192x192:any'));
+  assert.ok(iconSizes.includes('512x512:any'));
+  assert.ok(iconSizes.includes('512x512:maskable'));
+
+  const pngSize = buf => [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+  for (const [file, size] of [['icon-192.png', 192], ['icon-512.png', 512],
+      ['icon-maskable-512.png', 512], ['apple-touch-icon.png', 180]]) {
+    const res = await fetch(base + '/' + file);
+    assert.equal(res.status, 200, file);
+    assert.match(res.headers.get('content-type'), /image\/png/);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf.subarray(1, 4).toString(), 'PNG', file);
+    assert.deepEqual(pngSize(buf), [size, size], file);
+  }
+
+  const swRes = await fetch(base + '/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.match(swRes.headers.get('content-type'), /text\/javascript/);
+  assert.equal(swRes.headers.get('cache-control'), 'no-cache');
+  assert.equal(swRes.headers.get('service-worker-allowed'), '/');
+  const swCode = await swRes.text();
+  assert.match(swCode, /startsWith\('\/api\/'\)/); // API nunca cacheia
+
+  // arquivos do servidor continuam escondidos
+  for (const secret of ['/handler.js', '/state.js', '/db.js', '/auth.js']) {
+    assert.equal((await fetch(base + secret)).status, 404, secret);
+  }
+
+  // service worker simulado: precache, API fora do cache,
+  // página rede-primeiro com reserva offline
+  const vm = require('vm');
+  const listeners = {};
+  const store = new Map();
+  const keyOf = req => typeof req === 'string' ? req : new URL(req.url).pathname;
+  const fakeCache = {
+    addAll: async urls => urls.forEach(u => store.set(u, { ok: true, url: u })),
+    match: async req => store.get(keyOf(req)),
+    put: async (req, res) => store.set(keyOf(req), res),
+  };
+  let swFetch = async () => { throw new Error('offline'); };
+  const sandbox = {
+    console, URL, Error, Promise, Map,
+    fetch: (...a) => swFetch(...a),
+    caches: {
+      open: async () => fakeCache,
+      keys: async () => ['torre-maluca-v1', 'cache-velho'],
+      delete: async k => k === 'cache-velho',
+    },
+  };
+  sandbox.self = {
+    addEventListener: (name, fn) => { listeners[name] = fn; },
+    skipWaiting: async () => {},
+    clients: { claim: async () => {} },
+    location: { origin: base },
+  };
+  vm.runInNewContext(swCode, sandbox);
+  let waited;
+  listeners.install({ waitUntil: p => { waited = p; } });
+  await waited;
+  for (const u of ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png',
+      '/icon-512.png', '/icon-maskable-512.png']) {
+    assert.ok(store.has(u), 'precache ' + u);
+  }
+  listeners.activate({ waitUntil: p => { waited = p; } });
+  await waited;
+  // /api/* não passa pelo service worker (rede direta)
+  let responded = false;
+  listeners.fetch({
+    request: { method: 'GET', url: base + '/api/shop', mode: 'cors' },
+    respondWith: () => { responded = true; },
+    waitUntil: () => {},
+  });
+  assert.equal(responded, false);
+  // navegação offline: abre a página guardada
+  let navPromise;
+  listeners.fetch({
+    request: { method: 'GET', url: base + '/', mode: 'navigate' },
+    respondWith: p => { navPromise = p; },
+    waitUntil: () => {},
+  });
+  assert.equal((await navPromise).url, '/');
+  // navegação online: pega a versão nova e atualiza o cache
+  const fresh = { ok: true, url: 'versao-nova', clone() { return this; } };
+  swFetch = async () => fresh;
+  listeners.fetch({
+    request: { method: 'GET', url: base + '/', mode: 'navigate' },
+    respondWith: p => { navPromise = p; },
+    waitUntil: () => {},
+  });
+  assert.equal(await navPromise, fresh);
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(store.get('/'), fresh);
+  console.log('ok PWA (manifesto, ícones 192/512/maskable, sw rede-primeiro + offline, API fora do cache)');
+
   console.log('\nTODOS OS TESTES PASSARAM');
   process.exit(0);
 })().catch(e => { console.error('FALHOU:', e); process.exit(1); });
