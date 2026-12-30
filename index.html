@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Torre Maluca</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background:#0f172a; color:#fff; overflow-x:hidden; }
+  #app { max-width:480px; margin:0 auto; min-height:100dvh; position:relative; }
+  .screen { display:none; padding:16px; }
+  .screen.active { display:block; }
+  h1.logo { text-align:center; font-size:40px; margin:18px 0 4px; letter-spacing:1px; }
+  h1.logo span { color:#f97316; }
+  .tagline { text-align:center; color:#cbd5e1; margin:0 0 18px; }
+  .topbar { display:flex; gap:8px; align-items:center; justify-content:space-between; margin-bottom:12px; }
+  .pill { background:#1e293b; border:2px solid #334155; border-radius:999px;
+    padding:6px 14px; font-weight:700; font-size:15px; }
+  .pill.premium { background:linear-gradient(180deg,#facc15,#eab308); color:#713f12; border-color:#a16207; }
+  button { font:inherit; cursor:pointer; border:none; border-radius:14px; font-weight:800; }
+  .btn-big { display:block; width:100%; padding:18px; font-size:22px; margin:10px 0;
+    background:linear-gradient(180deg,#fb923c,#ea580c); color:#fff;
+    box-shadow:0 6px 0 #9a3412; }
+  .btn-big:active { transform:translateY(4px); box-shadow:0 2px 0 #9a3412; }
+  .btn { padding:12px 16px; background:#1e293b; color:#fff; border:2px solid #334155; }
+  .btn.gold { background:linear-gradient(180deg,#facc15,#eab308); color:#713f12; border-color:#a16207; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  .phases { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin:14px 0; }
+  .phase { aspect-ratio:1; border-radius:14px; background:#1e293b; border:2px solid #334155;
+    color:#fff; font-size:18px; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .phase small { font-size:11px; color:#facc15; }
+  .phase.current { border-color:#f97316; background:#431407; }
+  .phase.next { opacity:.55; }
+  .diff { display:flex; gap:8px; margin:10px 0; }
+  .diff button { flex:1; padding:12px; background:#1e293b; color:#cbd5e1; border:2px solid #334155; }
+  .diff button.sel { background:#f97316; color:#fff; border-color:#9a3412; }
+  input { width:100%; padding:14px; border-radius:12px; border:2px solid #334155;
+    background:#1e293b; color:#fff; font-size:17px; margin:6px 0; }
+  .card { background:#1e293b; border:2px solid #334155; border-radius:16px; padding:14px; margin:10px 0; }
+  .tabs { display:flex; gap:6px; margin:10px 0; }
+  .tabs button { flex:1; padding:11px 4px; background:#1e293b; color:#cbd5e1; border:2px solid #334155; font-size:14px; }
+  .tabs button.sel { background:#f97316; color:#fff; border-color:#9a3412; }
+  .shop-item { display:flex; gap:12px; align-items:center; }
+  .shop-item .info { flex:1; } .shop-item .info b { font-size:16px; }
+  .shop-item .info p { margin:2px 0; color:#94a3b8; font-size:13px; }
+  .seal { background:#facc15; color:#713f12; font-size:11px; font-weight:900;
+    padding:2px 8px; border-radius:999px; }
+  canvas.preview { width:84px; height:64px; border-radius:10px; background:#0f172a; flex:none; }
+  #game-wrap { position:relative; }
+  #game { width:100%; display:block; border-radius:16px; touch-action:none; }
+  #hud { display:flex; justify-content:space-between; align-items:center; margin:8px 0; }
+  #goalbar { height:12px; background:#1e293b; border-radius:999px; overflow:hidden; margin:6px 0; }
+  #goalfill { height:100%; width:0%; background:linear-gradient(90deg,#22c55e,#84cc16); transition:width .3s; }
+  .overlay { position:fixed; inset:0; background:rgba(2,6,23,.82); display:none;
+    align-items:center; justify-content:center; z-index:50; padding:20px; }
+  .overlay.active { display:flex; }
+  .overlay .box { background:#1e293b; border:2px solid #334155; border-radius:20px;
+    padding:22px; width:100%; max-width:400px; text-align:center; }
+  .overlay h2 { margin:4px 0 10px; font-size:28px; }
+  .muted { color:#94a3b8; font-size:14px; }
+  .error { color:#f87171; font-weight:700; min-height:20px; }
+  .rank-row { display:flex; justify-content:space-between; padding:10px 4px; border-bottom:1px solid #334155; }
+  .powerbar { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+  .powerbar button { padding:8px 10px; background:#1e293b; color:#fff; border:2px solid #334155; font-size:13px; }
+  .powerbar button.on { border-color:#22c55e; background:#052e16; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- MENU -->
+  <section id="screen-menu" class="screen active">
+    <div class="topbar">
+      <span class="pill">🪙 <span id="ui-coins">0</span></span>
+      <span class="pill">❤️ <span id="ui-lives">5/5</span></span>
+      <button class="pill premium" id="ui-premium-btn">👑 Premium</button>
+    </div>
+    <h1 class="logo">TORRE <span>MALUCA</span></h1>
+    <p class="tagline">Empilha os blocos balançando. Cada erro encolhe!</p>
+    <div id="menu-account"></div>
+    <div class="phases" id="ui-phases"></div>
+    <div class="diff" id="ui-diff">
+      <button data-diff="easy">Fácil</button>
+      <button data-diff="medium">Médio</button>
+      <button data-diff="hard">Hard</button>
+    </div>
+    <button class="btn-big" id="btn-play">▶ JOGAR</button>
+    <div class="row">
+      <button class="btn" id="btn-shop">🛒 Loja</button>
+      <button class="btn" id="btn-chest">🎁 Baú grátis</button>
+      <button class="btn" id="btn-ranking">🏆 Ranking</button>
+    </div>
+    <p class="muted" id="menu-phase-info" style="text-align:center"></p>
+  </section>
+
+  <!-- CONTA -->
+  <section id="screen-account" class="screen">
+    <h1 class="logo" style="font-size:30px">Sua <span>conta</span></h1>
+    <p class="tagline">Progresso salvo em qualquer aparelho.</p>
+    <input id="acc-nickname" placeholder="Apelido" maxlength="20" autocomplete="username">
+    <input id="acc-password" type="password" placeholder="Senha" autocomplete="current-password">
+    <p class="error" id="acc-error"></p>
+    <button class="btn-big" id="btn-login">Entrar</button>
+    <button class="btn" id="btn-register" style="width:100%">Criar conta nova</button>
+    <p class="muted" style="text-align:center">Sem conta dá pra jogar, mas o progresso fica só neste aparelho.</p>
+    <button class="btn" data-back style="width:100%">← Voltar</button>
+  </section>
+
+  <!-- JOGO -->
+  <section id="screen-game" class="screen">
+    <div id="hud">
+      <button class="btn" id="btn-quit">✕</button>
+      <b id="hud-phase">Fase 1</b>
+      <span class="pill">🪙 <span id="hud-coins">0</span></span>
+    </div>
+    <div id="goalbar"><div id="goalfill"></div></div>
+    <p class="muted" id="hud-goal" style="margin:2px 0"></p>
+    <div class="powerbar" id="powerbar"></div>
+    <div id="game-wrap"><canvas id="game" width="448" height="560"></canvas></div>
+    <p class="muted" style="text-align:center">Toque na tela para soltar o bloco!</p>
+  </section>
+
+  <!-- LOJA -->
+  <section id="screen-shop" class="screen">
+    <div class="topbar">
+      <button class="btn" data-back>← Voltar</button>
+      <span class="pill">🪙 <span id="shop-coins">0</span></span>
+    </div>
+    <h1 class="logo" style="font-size:30px">🛒 <span>Loja</span></h1>
+    <div class="tabs" id="shop-tabs">
+      <button data-tab="powerups" class="sel">Power-ups</button>
+      <button data-tab="visuals">Visuais</button>
+      <button data-tab="coins">Moedas</button>
+    </div>
+    <div id="shop-list"></div>
+  </section>
+
+  <!-- RANKING -->
+  <section id="screen-ranking" class="screen">
+    <div class="topbar"><button class="btn" data-back>← Voltar</button></div>
+    <h1 class="logo" style="font-size:30px">🏆 <span>Ranking</span></h1>
+    <div id="ranking-list"><p class="muted">Carregando…</p></div>
+  </section>
+</div>
+
+<!-- FIM DE PARTIDA -->
+<div class="overlay" id="overlay-end">
+  <div class="box">
+    <h2 id="end-title">A torre caiu!</h2>
+    <p id="end-text" class="muted"></p>
+    <div id="end-actions"></div>
+  </div>
+</div>
+
+<!-- PAGAMENTO -->
+<div class="overlay" id="overlay-pay">
+  <div class="box">
+    <h2>💰 Pagamento</h2>
+    <p id="pay-text" class="muted"></p>
+    <div id="pay-actions"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ================= dados do jogo ================= */
+const THEMES = [
+  ['Obra Maluca','🏗️','#141a3d','#ff7a1a'],['Praia Tropical','🏖️','#082f49','#38bdf8'],
+  ['Floresta Encantada','🌳','#052e16','#22c55e'],['Polo Gelado','🧊','#0c2d48','#bae6fd'],
+  ['Vulcão Maluco','🌋','#2a0a0a','#ef4444'],['Cidade Neon','🌆','#1e1b4b','#e879f9'],
+  ['Deserto Dourado','🏜️','#451a03','#fbbf24'],['Fundo do Mar','🐙','#042f3e','#2dd4bf'],
+  ['Reino Doce','🍭','#500724','#f472b6'],['Céu de Balões','🎈','#172554','#60a5fa'],
+  ['Bosque de Outono','🍂','#431407','#fb923c'],['Aurora Boreal','🌌','#022c22','#34d399'],
+  ['Ilha Pirata','🏴‍☠️','#422006','#facc15'],['Mina de Cristal','💎','#2e1065','#a78bfa'],
+  ['Noite de Tempestade','⛈️','#111827','#93c5fd'],['Jardim Sakura','🌸','#3b0764','#f9a8d4'],
+  ['Savana Selvagem','🦁','#451a03','#f59e0b'],['Cidade Submersa','🐠','#042f3e','#22d3ee'],
+  ['Fábrica Robô','🤖','#0f172a','#94a3b8'],['Montanha Nevada','🏔️','#172554','#e0f2fe'],
+  ['Coração do Vulcão','🔥','#1c0505','#fb923c'],['Estação Espacial','🛸','#020617','#818cf8'],
+  ['Lua Neon','🌙','#111827','#c084fc'],['Galáxia Roxa','🌌','#2e003e','#e879f9'],
+  ['Torre do Caos','👑','#000000','#facc15'],
+];
+const PHASES = THEMES.map(([name, icon, sky, accent], i) => ({
+  n: i + 1, name, icon, sky, accent,
+  floors: 20 + i * 2,                    // 20 → 68 andares
+  perfects: 5 + Math.round(0.72 * i), // 5 → 22 perfeitos
+  speed: 1 + i * 0.045,
+  windFrom: Math.max(3, 8 - Math.floor(i / 3)),
+  wind: Math.min(1.5, 0.62 + i * 0.04),
+  obstacleEvery: Math.max(4, 11 - Math.floor(i / 3)),
+}));
+const OBSTACLES = ['🐦','🕊️','🐝','🦇','🛸','👽','🪼','☄️','🪨','🧊','🥥'];
+const EXPRESSIONS = ['happy','laugh','surprise','angry','sleepy','wink','love','tongue','cool','sad','determined','silly'];
+const PERSONALITIES = {
+  happy:{label:'animado',speed:1.05}, laugh:{label:'brincalhão',speed:1.1,spin:1.6},
+  surprise:{label:'assustado',jitter:1}, angry:{label:'bravo',speed:1.15,heavy:1.3},
+  sleepy:{label:'sonolento',speed:0.7}, wink:{label:'malandro',feint:1},
+  love:{label:'apaixonado',speed:0.9}, tongue:{label:'zoeiro',spin:2},
+  cool:{label:'firme',windResist:0.4}, sad:{label:'frágil',crack:1},
+  determined:{label:'determinado',perfectBonus:1.4}, silly:{label:'bobo',jitter:0.7,spin:1.4},
+};
+const MATERIALS = {
+  normal:{label:'',weight:1}, gold:{label:'dourado',weight:1.1,reward:3},
+  jelly:{label:'gelatina',weight:0.8,jelly:1}, ice:{label:'gelo',weight:0.9,ice:1},
+  heavy:{label:'pesado',weight:1.8}, bonus:{label:'bônus',weight:1,bonus:1},
+};
+const DIFFS = {
+  easy:{label:'Fácil',speed:0.78,wind:0.55,perfect:14,guide:true,points:1,windDelay:4,slide:0.7,startWidth:248,grow:18},
+  medium:{label:'Médio',speed:1,wind:1,perfect:10,guide:true,points:2,windDelay:0,slide:1,startWidth:238,grow:13},
+  hard:{label:'Hard',speed:1.34,wind:1.45,perfect:7,guide:false,points:3,windDelay:-2,slide:1.35,startWidth:212,grow:9},
+};
+
+/* ================= estado ================= */
+let token = localStorage.getItem('tm_token') || '';
+let nickname = localStorage.getItem('tm_nickname') || '';
+let state = JSON.parse(localStorage.getItem('tm_state') || 'null') || {
+  coins:120, lives:5, maxLives:5, unlockedPhase:1, stars:{}, best:{},
+  inventory:{}, ownedVisuals:['hook-basic','bg-basic','block-basic'],
+  equipped:{hook:'hook-basic',bg:'bg-basic',block:'block-basic'},
+  premium:false, premiumUntil:0, difficulty:'easy', lastChestDay:'',
+};
+let shopData = { products:[], powerups:[], visuals:[] };
+let selectedPhase = Math.min(state.unlockedPhase, 25);
+
+const $ = id => document.getElementById(id);
+function show(id) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+  window.scrollTo(0, 0);
+}
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: { 'Content-Type':'application/json',
+      ...(token ? { Authorization:'Bearer ' + token } : {}), ...(options.headers||{}) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || 'Algo deu errado.'); e.data = data; throw e; }
+  return data;
+}
+function saveLocal() {
+  localStorage.setItem('tm_state', JSON.stringify(state));
+  if (token) localStorage.setItem('tm_token', token);
+  if (nickname) localStorage.setItem('tm_nickname', nickname);
+}
+function applyState(s) { if (s) { state = { ...state, ...s }; saveLocal(); renderMenu(); } }
+async function sync(progress, extra = {}) {
+  saveLocal();
+  if (!token) return;
+  try {
+    const r = await api('/api/sync', { method:'POST',
+      body: JSON.stringify({ progress, ...extra }) });
+    applyState(r.state);
+  } catch { /* offline: mantém local, sincroniza depois */ }
+}
+
+/* ================= menu ================= */
+function renderMenu() {
+  $('ui-coins').textContent = state.coins;
+  $('ui-lives').textContent = `${state.lives}/${state.maxLives || 5}`;
+  $('ui-premium-btn').textContent = state.premium ? '👑 Premium ativo' : '👑 Premium';
+  $('shop-coins').textContent = state.coins;
+  $('menu-account').innerHTML = token
+    ? `<p class="muted" style="text-align:center">Olá, <b>${nickname}</b> · progresso salvo na conta
+       <button class="btn" id="btn-logout" style="padding:4px 10px">Sair</button></p>`
+    : `<button class="btn" id="btn-account" style="width:100%">👤 Minha conta · salvar progresso</button>`;
+  const acc = $('btn-account'); if (acc) acc.onclick = () => show('screen-account');
+  const out = $('btn-logout');
+  if (out) out.onclick = () => { token=''; nickname='';
+    localStorage.removeItem('tm_token'); localStorage.removeItem('tm_nickname'); renderMenu(); };
+  // Fases: só liberadas aparecem; bloqueadas escondidas (regra do Flávio).
+  const grid = $('ui-phases'); grid.innerHTML = '';
+  for (let n = 1; n <= state.unlockedPhase && n <= 25; n++) {
+    const b = document.createElement('button');
+    b.className = 'phase' + (n === selectedPhase ? ' current' : '');
+    const stars = state.stars[n] || 0;
+    b.innerHTML = `${PHASES[n-1].icon}<span>${n}</span><small>${'★'.repeat(stars)}</small>`;
+    b.onclick = () => { selectedPhase = n; renderMenu(); };
+    grid.appendChild(b);
+  }
+  document.querySelectorAll('#ui-diff button').forEach(b =>
+    b.classList.toggle('sel', b.dataset.diff === state.difficulty));
+  const ph = PHASES[selectedPhase - 1];
+  $('menu-phase-info').textContent =
+    `Fase ${ph.n}/25 · ${ph.name} · meta: ${ph.floors} andares + ${ph.perfects} perfeitos`;
+  $('btn-play').textContent = `▶ JOGAR · FASE ${selectedPhase}`;
+  const today = new Date().toISOString().slice(0,10);
+  $('btn-chest').textContent = state.lastChestDay === today ? '🎁 Baú amanhã' : '🎁 Baú grátis';
+}
+document.querySelectorAll('#ui-diff button').forEach(b => b.onclick = () => {
+  state.difficulty = b.dataset.diff; saveLocal(); renderMenu();
+  sync({ difficulty: state.difficulty });
+});
+document.querySelectorAll('[data-back]').forEach(b => b.onclick = () => { renderMenu(); show('screen-menu'); });
+$('ui-premium-btn').onclick = () => openShop('coins');
+$('btn-shop').onclick = () => openShop('powerups');
+$('btn-ranking').onclick = async () => {
+  show('screen-ranking');
+  try {
+    const { ranking } = await api('/api/ranking');
+    $('ranking-list').innerHTML = ranking.length ? ranking.map((r,i) =>
+      `<div class="rank-row"><span>${i+1}. ${r.nickname}</span>
+       <span>Fase ${r.phase} · ★ ${r.stars}</span></div>`).join('')
+      : '<p class="muted">Ninguém venceu uma fase ainda. Seja o primeiro!</p>';
+  } catch { $('ranking-list').innerHTML = '<p class="muted">Não consegui carregar o ranking.</p>'; }
+};
+$('btn-chest').onclick = async () => {
+  if (!token) { show('screen-account'); return; }
+  try {
+    const r = await api('/api/chest', { method:'POST', body:'{}' });
+    applyState(r.state);
+    alert(`🎁 Baú aberto: +${r.coins} moedas! Próximo baú grátis só amanhã.`);
+  } catch (e) { alert(e.message); }
+};
+
+/* ================= conta ================= */
+async function accountAction(path) {
+  $('acc-error').textContent = '';
+  try {
+    const r = await api(path, { method:'POST', body: JSON.stringify({
+      nickname: $('acc-nickname').value.trim(),
+      password: $('acc-password').value }) });
+    token = r.token; nickname = r.nickname;
+    selectedPhase = Math.min(r.state.unlockedPhase, 25);
+    applyState(r.state); saveLocal(); show('screen-menu');
+  } catch (e) { $('acc-error').textContent = e.message; }
+}
+$('btn-login').onclick = () => accountAction('/api/login');
+$('btn-register').onclick = () => accountAction('/api/register');
+
+/* ================= loja ================= */
+let shopTab = 'powerups';
+let previewTimers = [];
+async function openShop(tab) {
+  shopTab = tab || shopTab;
+  show('screen-shop');
+  if (!shopData.products.length) {
+    try { shopData = await api('/api/shop'); } catch { /* mantém vazio */ }
+  }
+  renderShop();
+}
+document.querySelectorAll('#shop-tabs button').forEach(b =>
+  b.onclick = () => { shopTab = b.dataset.tab; renderShop(); });
+
+function money(v) { return v.toLocaleString('pt-BR', { style:'currency', currency:'BRL' }); }
+function renderShop() {
+  previewTimers.forEach(clearInterval); previewTimers = [];
+  document.querySelectorAll('#shop-tabs button').forEach(b =>
+    b.classList.toggle('sel', b.dataset.tab === shopTab));
+  $('shop-coins').textContent = state.coins;
+  const list = $('shop-list'); list.innerHTML = '';
+  if (shopTab === 'powerups') {
+    for (const p of shopData.powerups) {
+      const owned = state.inventory[p.id] || 0;
+      const div = document.createElement('div'); div.className = 'card shop-item';
+      div.innerHTML = `<div style="font-size:34px">${p.icon}</div>
+        <div class="info"><b>${p.name}</b> ${p.premiumOnly ? '<span class="seal">PREMIUM</span>' : ''}
+        <p>${p.desc}</p>${owned ? `<p>Na mochila: ${owned}</p>` : ''}</div>`;
+      const btn = document.createElement('button'); btn.className = 'btn gold';
+      btn.textContent = p.premiumOnly
+        ? (state.premium ? 'Pegar grátis' : 'PREMIUM') : `🪙 ${p.price}`;
+      btn.onclick = () => buyWithCoins(p);
+      div.appendChild(btn); list.appendChild(div);
+    }
+  } else if (shopTab === 'visuals') {
+    for (const v of shopData.visuals) {
+      const owned = state.ownedVisuals.includes(v.id);
+      const equipped = state.equipped[v.slot] === v.id;
+      const div = document.createElement('div'); div.className = 'card shop-item';
+      const cv = document.createElement('canvas');
+      cv.className = 'preview'; cv.width = 168; cv.height = 128;
+      div.appendChild(cv);
+      const info = document.createElement('div'); info.className = 'info';
+      info.innerHTML = `<b>${v.name}</b> ${v.premiumOnly ? '<span class="seal">PREMIUM</span>' : ''}
+        <p>${v.desc}</p><p>▶ PRÉVIA animada</p>`;
+      div.appendChild(info);
+      const btn = document.createElement('button'); btn.className = 'btn gold';
+      btn.textContent = equipped ? 'EQUIPADO' : owned ? 'EQUIPAR'
+        : v.premiumOnly ? 'PREMIUM' : `🪙 ${v.price}`;
+      btn.onclick = () => buyWithCoins(v);
+      div.appendChild(btn); list.appendChild(div);
+      animatePreview(cv, v);
+    }
+  } else {
+    for (const p of shopData.products) {
+      const div = document.createElement('div'); div.className = 'card shop-item';
+      div.innerHTML = `<div style="font-size:34px">${p.kind === 'premium' ? '👑' : '🪙'}</div>
+        <div class="info"><b>${p.title}</b>
+        ${p.perks ? `<p>${p.perks.join(' · ')}</p>` : `<p>${p.coins.toLocaleString('pt-BR')} moedas na sua conta</p>`}
+        </div>`;
+      const btn = document.createElement('button'); btn.className = 'btn gold';
+      btn.textContent = p.kind === 'premium' ? `${money(p.price)}/mês` : money(p.price);
+      btn.onclick = () => startPurchase(p);
+      div.appendChild(btn); list.appendChild(div);
+    }
+    const note = document.createElement('p'); note.className = 'muted';
+    note.textContent = 'Pagamento pelo Mercado Pago (Pix ou cartão). A confirmação é automática: assim que o pagamento aprovar, libera na tua conta, sem precisar avisar ninguém.';
+    list.appendChild(note);
+  }
+}
+/* Prévia animada estilo videozinho: gancho balançando com bloco, soltando e pousando. */
+function animatePreview(cv, visual) {
+  const ctx = cv.getContext('2d');
+  let t = Math.random() * 10;
+  const draw = () => {
+    t += 0.05;
+    const W = cv.width, H = cv.height;
+    ctx.fillStyle = visual.slot === 'bg' ? visual.color : '#141a3d';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,255,255,.7)';
+    for (let i = 0; i < 14; i++) ctx.fillRect((i * 37) % W, (i * 23) % (H - 30), 2, 2);
+    const cycle = (t % 3) / 3;               // 0..1
+    const swing = Math.sin(t * 2.2) * 34;
+    const hookColor = visual.slot === 'hook' ? visual.color : '#f59e0b';
+    const blockColor = visual.slot === 'block' ? visual.color : '#38bdf8';
+    // torre base
+    drawBlock(ctx, W/2 - 42, H - 26, 84, 20, blockColor, 'happy');
+    if (cycle < 0.55) {                      // pendurado balançando
+      const x = W/2 + swing;
+      ctx.strokeStyle = hookColor; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(x, 34); ctx.stroke();
+      ctx.fillStyle = hookColor;
+      ctx.beginPath(); ctx.arc(x, 36, 6, 0, 7); ctx.fill();
+      drawBlock(ctx, x - 38, 42, 76, 20, blockColor, 'wink');
+    } else {                                 // soltou e pousou com confete
+      const fall = Math.min(1, (cycle - 0.55) / 0.18);
+      const y = 42 + fall * (H - 26 - 20 - 42);
+      drawBlock(ctx, W/2 - 38, y, 76, 20, blockColor, fall >= 1 ? 'laugh' : 'surprise');
+      if (fall >= 1) for (let i = 0; i < 12; i++) {
+        ctx.fillStyle = ['#f97316','#facc15','#22c55e','#38bdf8'][i % 4];
+        ctx.fillRect(W/2 - 44 + (i * 8 + (t * 30) % 6), H - 52 - ((t * 40 + i * 7) % 26), 4, 4);
+      }
+    }
+  };
+  draw();
+  previewTimers.push(setInterval(draw, 50));
+}
+async function buyWithCoins(item) {
+  if (item.premiumOnly && !state.premium) { openShop('coins'); return; }
+  if (!token) { show('screen-account'); return; }
+  try {
+    const r = await api('/api/buy-with-coins', { method:'POST',
+      body: JSON.stringify({ itemId: item.id }) });
+    applyState(r.state); renderShop();
+  } catch (e) { alert(e.message); }
+}
+
+/* ================= compra com dinheiro real ================= */
+let payPoll = null;
+async function startPurchase(product) {
+  if (!token) { show('screen-account'); return; }
+  const overlay = $('overlay-pay'), text = $('pay-text'), actions = $('pay-actions');
+  overlay.classList.add('active');
+  text.textContent = 'Abrindo pagamento no Mercado Pago…';
+  actions.innerHTML = '';
+  try {
+    const r = await api('/api/orders', { method:'POST',
+      body: JSON.stringify({ productId: product.id }) });
+    text.innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>
+      Paga no Mercado Pago (Pix ou cartão). A confirmação é automática:
+      assim que aprovar, libera na tua conta 🎉`;
+    actions.innerHTML = `
+      <a href="${r.initPoint}" target="_blank" rel="noopener">
+        <button class="btn-big">Abrir Mercado Pago</button></a>
+      <button class="btn" id="pay-check" style="width:100%">Já paguei</button>
+      <button class="btn" id="pay-close" style="width:100%;margin-top:8px">Fechar (confere sozinho)</button>`;
+    const check = async () => {
+      try {
+        const c = await api(`/api/orders/check?id=${encodeURIComponent(r.orderId)}`);
+        if (c.status === 'confirmed') {
+          clearInterval(payPoll);
+          applyState(c.state);
+          text.textContent = 'Pagamento confirmado! Já liberou na tua conta 🎉';
+          actions.innerHTML = '<button class="btn-big" id="pay-done">Beleza!</button>';
+          $('pay-done').onclick = () => { overlay.classList.remove('active'); renderShop(); };
+        }
+      } catch { /* tenta de novo no próximo ciclo */ }
+    };
+    $('pay-check').onclick = check;
+    $('pay-close').onclick = () => { overlay.classList.remove('active'); };
+    clearInterval(payPoll);
+    payPoll = setInterval(check, 8000);
+  } catch (e) {
+    text.textContent = e.message;
+    actions.innerHTML = `
+      ${e.data && e.data.fallbackLink
+        ? `<a href="${e.data.fallbackLink}" target="_blank" rel="noopener">
+             <button class="btn-big">Pagar pelo link</button></a>` : ''}
+      <button class="btn" id="pay-close" style="width:100%">Fechar</button>`;
+    $('pay-close').onclick = () => overlay.classList.remove('active');
+  }
+}
+/* Voltou do Mercado Pago (?pagamento=ok&pedido=...): confere o pedido. */
+(async () => {
+  const q = new URLSearchParams(location.search);
+  if (q.get('pedido') && token) {
+    try {
+      const c = await api(`/api/orders/check?id=${encodeURIComponent(q.get('pedido'))}`);
+      applyState(c.state);
+      if (c.status === 'confirmed') alert('Pagamento confirmado! Já liberou na tua conta 🎉');
+    } catch { /* silencioso */ }
+    history.replaceState(null, '', location.pathname);
+  }
+  if (token) {
+    try { const me = await api('/api/me'); applyState(me.state); } catch { /* offline */ }
+  }
+  renderMenu();
+})();
+
+
+/* ================= desenho dos blocos ================= */
+const BLOCK_COLORS = ['#38bdf8','#fb7185','#facc15','#4ade80','#a78bfa','#fb923c','#2dd4bf','#f472b6'];
+function drawBlock(ctx, x, y, w, h, color, expr, material) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 2;
+  const r = Math.min(8, h / 2);
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.stroke();
+  if (material === 'ice') {
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath(); ctx.roundRect(x + 3, y + 3, w - 6, h / 3, r); ctx.fill();
+    ctx.strokeStyle = 'rgba(125,211,252,.9)';
+    ctx.beginPath(); ctx.moveTo(x + w * .3, y + 4); ctx.lineTo(x + w * .45, y + h - 5);
+    ctx.moveTo(x + w * .65, y + 4); ctx.lineTo(x + w * .55, y + h - 5); ctx.stroke();
+  }
+  if (material === 'jelly') {
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.ellipse(x + w * .3, y + h * .32, w * .16, h * .18, 0, 0, 7); ctx.fill();
+  }
+  if (material === 'gold' || material === 'bonus') {
+    ctx.fillStyle = 'rgba(255,255,255,.8)';
+    ctx.font = `${Math.max(11, h * .55)}px serif`; ctx.textAlign = 'left';
+    ctx.fillText('★', x + 5, y + h * .72);
+    ctx.fillText('★', x + w - 18, y + h * .72);
+  }
+  if (w < 34) { ctx.restore(); return; }
+  const cx = x + w / 2, cy = y + h / 2, eyeDx = Math.min(16, w * .16);
+  ctx.fillStyle = '#17203d'; ctx.strokeStyle = '#17203d'; ctx.lineWidth = 2.4;
+  const eye = (ex, kind) => {
+    if (kind === 'closed' || kind === 'happy') {
+      ctx.beginPath(); ctx.arc(ex, cy - 1, 4.5, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+    } else if (kind === 'heart') {
+      ctx.fillStyle = '#e11d48'; ctx.font = '11px serif'; ctx.textAlign = 'center';
+      ctx.fillText('♥', ex, cy + 2); ctx.fillStyle = '#17203d';
+    } else if (kind === 'cool') {
+      ctx.fillRect(ex - 7, cy - 6, 14, 8);
+    } else {
+      ctx.beginPath(); ctx.arc(ex, cy - 2, expr === 'surprise' ? 4.6 : 3.4, 0, 7); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex + 1.2, cy - 3.4, 1.2, 0, 7); ctx.fill();
+      ctx.fillStyle = '#17203d';
+    }
+  };
+  const mouth = kind => {
+    ctx.beginPath();
+    if (kind === 'laugh') { ctx.arc(cx, cy + 3, 6, 0, Math.PI); ctx.fill(); }
+    else if (kind === 'o') { ctx.arc(cx, cy + 6, 3.6, 0, 7); ctx.stroke(); }
+    else if (kind === 'sad') { ctx.arc(cx, cy + 11, 5.5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
+    else if (kind === 'flat') { ctx.moveTo(cx - 5, cy + 7); ctx.lineTo(cx + 5, cy + 7); ctx.stroke(); }
+    else if (kind === 'tongue') {
+      ctx.arc(cx, cy + 3, 5.5, 0, Math.PI); ctx.stroke();
+      ctx.fillStyle = '#f472b6'; ctx.fillRect(cx - 3, cy + 7, 6, 6); ctx.fillStyle = '#17203d';
+    } else { ctx.arc(cx, cy + 2, 6, Math.PI * .12, Math.PI * .88); ctx.stroke(); }
+  };
+  switch (expr) {
+    case 'laugh': eye(cx-eyeDx,'happy'); eye(cx+eyeDx,'happy'); mouth('laugh'); break;
+    case 'surprise': eye(cx-eyeDx); eye(cx+eyeDx); mouth('o'); break;
+    case 'angry':
+      ctx.beginPath(); ctx.moveTo(cx-eyeDx-6,cy-9); ctx.lineTo(cx-eyeDx+5,cy-5);
+      ctx.moveTo(cx+eyeDx+6,cy-9); ctx.lineTo(cx+eyeDx-5,cy-5); ctx.stroke();
+      eye(cx-eyeDx); eye(cx+eyeDx); mouth('flat'); break;
+    case 'sleepy': eye(cx-eyeDx,'closed'); eye(cx+eyeDx,'closed'); mouth('o');
+      ctx.font='12px serif'; ctx.fillText('z', cx+eyeDx+9, cy-8); break;
+    case 'wink': eye(cx-eyeDx,'happy'); eye(cx+eyeDx); mouth('smile'); break;
+    case 'love': eye(cx-eyeDx,'heart'); eye(cx+eyeDx,'heart'); mouth('laugh'); break;
+    case 'tongue': eye(cx-eyeDx); eye(cx+eyeDx); mouth('tongue'); break;
+    case 'cool': eye(cx-eyeDx,'cool'); eye(cx+eyeDx,'cool'); mouth('smile'); break;
+    case 'sad': eye(cx-eyeDx); eye(cx+eyeDx); mouth('sad'); break;
+    case 'determined': eye(cx-eyeDx); eye(cx+eyeDx); mouth('flat'); break;
+    case 'silly': eye(cx-eyeDx,'happy'); eye(cx+eyeDx); mouth('tongue'); break;
+    default: eye(cx-eyeDx); eye(cx+eyeDx); mouth('smile');
+  }
+  ctx.restore();
+}
+
+/* ================= partida ================= */
+const cv = $('game'), gtx = cv.getContext('2d');
+const W = 448, H = 560, BH = 34;
+let run = null, raf = null;
+
+function pickMaterial(phaseN, floors) {
+  if (floors >= 5 && Math.random() < 0.055 && (!run || floors - run.lastBonus >= 8)) return 'bonus';
+  const r = Math.random();
+  const iceBoost = [4,12,16,20].includes(phaseN) ? 0.21 : 0;
+  const jellyBoost = [3,8,9].includes(phaseN) ? 0.13 : 0;
+  if (r < 0.09 + iceBoost) return 'ice';
+  if (r < 0.20 + iceBoost + jellyBoost) return 'jelly';
+  if (r < 0.31 + iceBoost + jellyBoost) return 'gold';
+  if (r < 0.41 + iceBoost + jellyBoost) return 'heavy';
+  return 'normal';
+}
+function newBlock() {
+  const top = run.tower[run.tower.length - 1];
+  const material = pickMaterial(run.phase.n, run.tower.length - 1);
+  const expr = EXPRESSIONS[Math.floor(Math.random() * EXPRESSIONS.length)];
+  const width = material === 'bonus' ? Math.max(46, top.w * 0.34)
+    : run.nextWide ? Math.min(300, top.w + 46) : top.w;
+  run.nextWide = false;
+  return {
+    w: width, material, expr,
+    color: material === 'gold' || material === 'bonus' ? '#facc15'
+      : material === 'ice' ? '#bae6fd' : material === 'jelly' ? '#f9a8d4'
+      : material === 'heavy' ? '#64748b'
+      : BLOCK_COLORS[Math.floor(Math.random() * BLOCK_COLORS.length)],
+    angle: 0, falling: null, slide: 0,
+  };
+}
+function startRun(phaseN, endless) {
+  const phase = PHASES[phaseN - 1];
+  const diff = DIFFS[state.difficulty];
+  run = {
+    phase, diff, endless: !!endless, t: 0, tower: [], debris: [], obstacles: [],
+    perfects: 0, combo: 0, coins: 0, score: 0, over: false, won: false,
+    revives: 0, freeReviveUsed: false, lastBonus: -99, obstacleTimer: 4,
+    windDir: 1, toast: '', toastUntil: 0, active: {},
+    cameraY: 0, shake: 0,
+  };
+  // Power-ups da mochila valem pra partida (consumidos ao começar, como no original).
+  for (const id of ['wide','calm','guide','shield','magnet','slow','steel','double','anchor','firm']) {
+    if ((state.inventory[id] || 0) > 0) {
+      run.active[id] = true;
+      state.inventory[id] -= 1;
+      sync({}, { usePowerup: id });
+    }
+  }
+  run.nextWide = !!run.active.wide;
+  run.tower.push({ x: W/2 - diff.startWidth/2, w: diff.startWidth,
+    color: '#38bdf8', expr: 'happy', material: 'normal' });
+  run.current = newBlock();
+  show('screen-game');
+  $('hud-phase').textContent = `${phase.icon} Fase ${phase.n} · ${phase.name}`;
+  updateHud(); renderPowerbar();
+  cancelAnimationFrame(raf);
+  let last = performance.now();
+  const loop = now => {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (run && !run.over) { step(dt); draw(); raf = requestAnimationFrame(loop); }
+  };
+  raf = requestAnimationFrame(loop);
+}
+function renderPowerbar() {
+  const bar = $('powerbar'); bar.innerHTML = '';
+  const names = { wide:'🧱 Largo', calm:'🍃 Vento Calmo', guide:'🎯 Guia', shield:'🛡️ Escudo',
+    magnet:'🧲 Ímã', slow:'🐢 Lento', steel:'⚙️ Aço', double:'🪙 Dobro',
+    anchor:'⚓ Âncora', firm:'💪 Firme' };
+  for (const [id, on] of Object.entries(run.active)) {
+    if (!on) continue;
+    const b = document.createElement('button'); b.className = 'on'; b.textContent = names[id] || id;
+    bar.appendChild(b);
+  }
+}
+function updateHud() {
+  const floors = run.tower.length - 1;
+  $('hud-coins').textContent = state.coins + run.coins;
+  $('hud-goal').textContent = run.endless
+    ? `Modo infinito · ${floors} andares · ★ ${run.perfects} perfeitos`
+    : `Meta: ${floors}/${run.phase.floors} andares · ★ ${run.perfects}/${run.phase.perfects} perfeitos`;
+  const pct = run.endless ? 100 : Math.min(100,
+    50 * floors / run.phase.floors + 50 * run.perfects / run.phase.perfects);
+  $('goalfill').style.width = pct + '%';
+}
+function toast(msg) { run.toast = msg; run.toastUntil = performance.now() + 1400; }
+function swingX() {
+  const p = PERSONALITIES[run.current.expr] || {};
+  const speed = run.diff.speed * run.phase.speed * (p.speed || 1) *
+    (run.active.slow ? 0.72 : 1) * (run.current.material === 'ice' ? 1.36 : 1);
+  let a = Math.sin(run.t * speed * 1.6);
+  if (p.feint) a += Math.sin(run.t * speed * 4.8) * 0.18;      // malandro finta
+  const amp = (W/2 - 30) * (run.current.material === 'ice' ? 1.1 : 1);
+  let x = W/2 + a * amp;
+  if (p.jitter || run.current.material === 'ice') x += (Math.random() - .5) * 7;
+  if (run.current.material === 'jelly') x += Math.sin(run.t * 7) * 6;
+  return x;
+}
+function step(dt) {
+  run.t += dt;
+  const floors = run.tower.length - 1;
+  // vento
+  const windOn = !run.active.calm && floors >= run.phase.windFrom + run.diff.windDelay;
+  run.wind = windOn ? run.phase.wind * run.diff.wind * run.windDir : 0;
+  if (Math.random() < dt * 0.08) run.windDir *= -1;
+  // obstáculos
+  run.obstacleTimer -= dt;
+  if (run.obstacleTimer <= 0 && floors >= 3) {
+    run.obstacleTimer = Math.max(4.2, 14 - 0.42 * (run.phase.n - 1)) * (0.7 + Math.random() * 0.6);
+    const fromLeft = Math.random() < 0.5;
+    run.obstacles.push({
+      icon: OBSTACLES[Math.floor(Math.random() * OBSTACLES.length)],
+      x: fromLeft ? -30 : W + 30, y: 90 + Math.random() * 120,
+      vx: (fromLeft ? 1 : -1) * (130 + run.phase.n * 6), hit: false,
+    });
+  }
+  for (const o of run.obstacles) {
+    o.x += o.vx * dt;
+    if (!o.hit && !run.current.falling) {
+      const bx = swingX();
+      if (Math.abs(o.x - bx) < run.current.w / 2 && Math.abs(o.y - 120) < 46) {
+        o.hit = true;
+        if (run.active.shield) { run.active.shield = false; toast('🛡️ Escudo segurou!'); renderPowerbar(); }
+        else {
+          const push = (o.vx > 0 ? 1 : -1) * (run.current.material === 'ice' ? 46 : 24);
+          run.current.slide += push;
+          toast('💥 Obstáculo empurrou!');
+          if (navigator.vibrate) navigator.vibrate(60);
+        }
+      }
+    }
+  }
+  run.obstacles = run.obstacles.filter(o => o.x > -60 && o.x < W + 60);
+  // queda
+  const f = run.current.falling;
+  if (f) {
+    const gravity = 1500 * (MATERIALS[run.current.material].weight || 1) *
+      ([21,22,23,24].includes(run.phase.n) ? 0.62 : 1);
+    f.vy += gravity * dt;
+    f.y += f.vy * dt;
+    f.x += (run.wind * 26 * (run.current.material === 'heavy' ? 0.15
+      : run.current.material === 'ice' ? 1.9 : 1)) * dt;
+    const targetY = towerTopY() - BH;
+    if (f.y >= targetY) { f.y = targetY; land(); }
+  }
+  for (const d of run.debris) { d.vy += 1400 * dt; d.y += d.vy * dt; d.rot += d.vr * dt; }
+  run.debris = run.debris.filter(d => d.y < H + 80);
+  run.cameraY += ((Math.max(0, (run.tower.length - 7)) * BH) - run.cameraY) * Math.min(1, dt * 5);
+}
+function towerTopY() { return H - 70 - (run.tower.length - 1) * BH + run.cameraY; }
+function drop() {
+  if (!run || run.over || run.current.falling) return;
+  const cx = swingX() + run.current.slide;
+  run.current.falling = { x: cx - run.current.w / 2, y: 96, vy: 0 };
+}
+function land() {
+  const cur = run.current, f = cur.falling;
+  const top = run.tower[run.tower.length - 1];
+  const left = Math.max(f.x, top.x), right = Math.min(f.x + cur.w, top.x + top.w);
+  const overlap = right - left;
+  const offset = f.x - top.x;
+  const perfectWindow = run.diff.perfect * (cur.material === 'ice' ? 0.28 : 1) *
+    ((PERSONALITIES[cur.expr] || {}).perfectBonus || 1) +
+    (run.active.magnet ? 16 : 0) + (run.active.guide ? 4 : 0);
+  const isPerfect = Math.abs(offset) <= perfectWindow && cur.material !== 'bonus';
+
+  if (cur.material === 'bonus') {
+    run.lastBonus = run.tower.length - 1;
+    if (overlap >= cur.w * 0.5) {
+      let coins = 35 + 3 * run.phase.n;
+      if (run.active.double) coins *= 2;
+      if (state.premium) coins = Math.round(coins * 1.5);
+      run.coins += coins;
+      toast(`⭐ Bloco Bônus! +${coins} moedas`);
+      if (Math.random() < 0.32) {
+        const pool = ['wide','calm','guide','shield','slow','double'];
+        const id = pool[Math.floor(Math.random() * pool.length)];
+        state.inventory[id] = (state.inventory[id] || 0) + 1;
+        toast('🎁 Power-up grátis na mochila!');
+      }
+    } else toast('⭐ Bônus escapou… sem punição!');
+    run.current = newBlock(); updateHud(); return;
+  }
+
+  if (overlap <= 0) {
+    run.debris.push({ x: f.x, y: f.y, w: cur.w, color: cur.color, expr: 'surprise',
+      material: cur.material, vy: 60, rot: 0, vr: 2 });
+    return gameOver();
+  }
+
+  let newX = left, newW = overlap;
+  if (isPerfect) {
+    run.combo += 1; run.perfects += 1;
+    const grow = run.diff.grow * (cur.material === 'gold' ? 2 : 1);
+    newW = Math.min(300, top.w + grow);
+    newX = Math.max(4, Math.min(W - newW - 4, top.x - (newW - top.w) / 2));
+    let coins = 2 + (cur.material === 'gold' ? 1 : 0);
+    if (run.active.double) coins *= 2;
+    run.coins += coins;
+    run.score += Math.round((25 + 10 * run.combo + (cur.material === 'gold' ? 50 : 0)) * run.diff.points);
+    toast(run.combo >= 3 ? `PERFEITO ×${run.combo}!` :
+      ['PERFEITO!','ENCAIXOU!','NA MOSCA!','QUE LINDO!','CERTINHO!'][Math.floor(Math.random()*5)]);
+    if (navigator.vibrate) navigator.vibrate(25);
+  } else {
+    run.combo = 0;
+    if (run.active.steel) {
+      run.active.steel = false; newX = f.x; newW = cur.w;
+      toast('⚙️ Bloco de Aço segurou o corte!'); renderPowerbar();
+    } else {
+      // parte cortada cai
+      const cutW = cur.w - overlap;
+      const cutX = offset > 0 ? right : f.x;
+      run.debris.push({ x: cutX, y: f.y, w: cutW, color: cur.color, expr: 'surprise',
+        material: cur.material, vy: 40, rot: 0, vr: offset > 0 ? 2.4 : -2.4 });
+      if (cur.material === 'ice' && !run.active.anchor) newW = Math.max(18, newW - 7);
+      if (cur.material === 'jelly' && !run.active.firm) newW = Math.max(18, newW - 4);
+      // gelo desliza feio; gelatina quica pro lado
+      if ((cur.material === 'ice' && !run.active.anchor) ||
+          (cur.material === 'jelly' && !run.active.firm)) {
+        const slideAmt = offset * (cur.material === 'ice' ? 0.85 : 0.45) * run.diff.slide;
+        newX += slideAmt;
+        const l2 = Math.max(newX, top.x), r2 = Math.min(newX + newW, top.x + top.w);
+        if (r2 - l2 < newW * 0.32) {
+          run.debris.push({ x: newX, y: f.y, w: newW, color: cur.color, expr: 'surprise',
+            material: cur.material, vy: 60, rot: 0, vr: 2 });
+          toast(cur.material === 'ice' ? '🧊 Escorregou pra fora!' : '🍮 Quicou pra fora!');
+          return gameOver();
+        }
+        newX = l2; newW = r2 - l2;
+        toast(cur.material === 'ice' ? '🧊 Gelo escorregou!' : '🍮 Gelatina quicou!');
+      }
+    }
+    run.score += Math.round((10 + (cur.material === 'heavy' ? 15 : 0) +
+      (cur.material === 'gold' ? 20 : 0)) * run.diff.points);
+  }
+
+  run.tower.push({ x: newX, w: newW, color: cur.color, expr: cur.expr, material: cur.material });
+  run.current = newBlock();
+  if (cur.material === 'gold') toast('✨ Bloco dourado!');
+  updateHud();
+  checkWin();
+}
+function checkWin() {
+  if (run.endless || run.won) return;
+  const floors = run.tower.length - 1;
+  if (floors >= run.phase.floors && run.perfects >= run.phase.perfects) {
+    run.won = true;
+    const widthRatio = run.tower[run.tower.length-1].w / run.diff.startWidth;
+    let stars = 1;
+    if (run.perfects >= run.phase.perfects * 1.5 || widthRatio >= 0.55) stars = 2;
+    if (run.perfects >= run.phase.perfects * 2 && widthRatio >= 0.4) stars = 3;
+    let bonus = Math.round(60 + 25 * (run.phase.n - 1) + 20 * stars);
+    if (run.active.double) bonus *= 2;
+    run.coins += bonus;
+    state.stars[run.phase.n] = Math.max(state.stars[run.phase.n] || 0, stars);
+    state.best[run.phase.n] = Math.max(state.best[run.phase.n] || 0, floors);
+    if (run.phase.n === state.unlockedPhase && state.unlockedPhase < 25) {
+      state.unlockedPhase += 1;
+    }
+    state.lives = Math.min(state.maxLives || 5, state.lives + 1);
+    finishRun(true, stars, bonus);
+  }
+}
+function gameOver() {
+  const floors = run.tower.length - 1;
+  state.best[run.phase.n] = Math.max(state.best[run.phase.n] || 0, floors);
+  const consolation = Math.floor(floors / 4);
+  run.coins += consolation;
+  finishRun(false, 0, consolation);
+}
+function finishRun(won, stars, bonus) {
+  run.over = true;
+  draw();
+  const floors = run.tower.length - 1;
+  const near = !won && !run.endless && run.phase.floors - floors <= 4;
+  $('end-title').textContent = won ? '🎉 Meta cumprida!' : near ? '😱 Tão perto!' : '💥 A torre caiu!';
+  $('end-text').innerHTML =
+    `${won ? '★'.repeat(stars) + '☆'.repeat(3 - stars) + '<br>' : ''}
+     ${floors} andares · ★ ${run.perfects} perfeitos · ${run.score} pontos<br>
+     +${run.coins} moedas${bonus ? ` (bônus ${bonus})` : ''}`;
+  const actions = $('end-actions'); actions.innerHTML = '';
+  const addBtn = (label, fn, big) => {
+    const b = document.createElement('button');
+    b.className = big ? 'btn-big' : 'btn'; b.style.width = '100%'; b.style.marginTop = '8px';
+    b.textContent = label; b.onclick = fn; actions.appendChild(b); return b;
+  };
+  const settle = async () => {
+    const coins = run.coins; run.coins = 0;
+    await sync({
+      unlockedPhase: state.unlockedPhase, stars: state.stars, best: state.best,
+      difficulty: state.difficulty, equipped: state.equipped,
+    }, { coinsEarned: coins });
+    if (!token) { state.coins += coins; saveLocal(); }
+  };
+  if (!won) {
+    const reviveCost = 80 * Math.pow(2, run.revives);
+    const freeRevive = state.premium && !run.freeReviveUsed;
+    const hasItem = (state.inventory.revive || 0) > 0;
+    addBtn(freeRevive ? '❤️ REVIVER GRÁTIS · Premium'
+      : hasItem ? '❤️ REVIVER · item da mochila'
+      : `❤️ REVIVER · 🪙 ${reviveCost}`, async () => {
+      if (freeRevive) run.freeReviveUsed = true;
+      else if (hasItem) { state.inventory.revive -= 1; sync({}, { usePowerup: 'revive' }); }
+      else if (state.coins + run.coins >= reviveCost) {
+        run.coins -= reviveCost;
+        if (run.coins < 0) { state.coins += run.coins; run.coins = 0; }
+      } else { alert('Faltam moedas pra reviver.'); return; }
+      run.revives += 1; run.over = false;
+      const top = run.tower[run.tower.length - 1];
+      if (top.w < 112) { top.x = Math.max(4, top.x - (112 - top.w) / 2); top.w = 112; }
+      run.current = newBlock();
+      $('overlay-end').classList.remove('active');
+      let last = performance.now();
+      const loop = now => { const dt = Math.min(0.05, (now-last)/1000); last = now;
+        if (run && !run.over) { step(dt); draw(); raf = requestAnimationFrame(loop); } };
+      raf = requestAnimationFrame(loop);
+    }, true);
+  }
+  if (won && run.phase.n < 25) {
+    addBtn(`▶ FASE ${run.phase.n + 1} · ${PHASES[run.phase.n].name}`, async () => {
+      await settle(); $('overlay-end').classList.remove('active');
+      selectedPhase = run.phase.n + 1; playPhase(selectedPhase);
+    }, true);
+    addBtn('♾️ Seguir infinito', async () => {
+      await settle(); $('overlay-end').classList.remove('active');
+      run.endless = true; run.over = false; run.won = false;
+      let last = performance.now();
+      const loop = now => { const dt = Math.min(0.05, (now-last)/1000); last = now;
+        if (run && !run.over) { step(dt); draw(); raf = requestAnimationFrame(loop); } };
+      raf = requestAnimationFrame(loop);
+    });
+  } else {
+    addBtn('🔄 TENTAR DE NOVO', async () => {
+      await settle(); $('overlay-end').classList.remove('active');
+      playPhase(run.phase.n, run.endless);
+    }, true);
+  }
+  addBtn('🏠 Menu', async () => {
+    await settle(); $('overlay-end').classList.remove('active');
+    renderMenu(); show('screen-menu');
+  });
+  addBtn('🛒 Loja', async () => {
+    await settle(); $('overlay-end').classList.remove('active'); openShop('powerups');
+  });
+  $('overlay-end').classList.add('active');
+}
+async function playPhase(phaseN, endless) {
+  if (state.lives <= 0) {
+    alert('Sem vidas! Recarregue com moedas, espere a recarga ou assine o Premium pra ter 25 vidas.');
+    openShop('coins'); return;
+  }
+  state.lives -= 1; saveLocal();
+  sync({}, { useLife: true });
+  startRun(phaseN, endless);
+}
+$('btn-play').onclick = () => playPhase(selectedPhase);
+$('btn-quit').onclick = () => {
+  cancelAnimationFrame(raf); run = null; renderMenu(); show('screen-menu');
+};
+cv.addEventListener('pointerdown', e => { e.preventDefault(); drop(); });
+document.addEventListener('keydown', e => {
+  if (run && [' ', 'ArrowDown', 'Enter'].includes(e.key)) { e.preventDefault(); drop(); }
+});
+
+/* ================= desenho da partida ================= */
+function draw() {
+  if (!run) return;
+  const ctx = gtx, phase = run.phase;
+  const bgVisual = shopData.visuals.find(v => v.id === state.equipped.bg);
+  ctx.fillStyle = (bgVisual && bgVisual.id !== 'bg-basic') ? bgVisual.color : phase.sky;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,.75)';
+  for (let i = 0; i < 40; i++) {
+    ctx.fillRect((i * 53) % W, (i * 37 + Math.floor(run.cameraY * .3)) % H, 2, 2);
+  }
+  ctx.font = '54px serif'; ctx.textAlign = 'right';
+  ctx.fillText(phase.icon, W - 14, 64);
+  // chão
+  ctx.fillStyle = phase.accent;
+  ctx.fillRect(0, H - 36 + Math.min(run.cameraY, 36), W, 36);
+  // torre
+  run.tower.forEach((b, i) => {
+    const y = H - 70 - i * BH + run.cameraY;
+    if (y > H || y < -BH) return;
+    drawBlock(ctx, b.x, y, b.w, BH - 3, b.color, b.expr, b.material);
+  });
+  for (const d of run.debris) {
+    ctx.save(); ctx.translate(d.x + d.w/2, d.y + BH/2); ctx.rotate(d.rot);
+    drawBlock(ctx, -d.w/2, -BH/2, d.w, BH - 3, d.color, d.expr, d.material);
+    ctx.restore();
+  }
+  // bloco atual
+  const cur = run.current;
+  if (!run.over) {
+    if (cur.falling) {
+      drawBlock(ctx, cur.falling.x, cur.falling.y, cur.w, BH - 3, cur.color, cur.expr, cur.material);
+    } else {
+      const cx = swingX() + cur.slide;
+      const hookVisual = shopData.visuals.find(v => v.id === state.equipped.hook);
+      ctx.strokeStyle = hookVisual ? hookVisual.color : '#f59e0b'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(cx, 58); ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath(); ctx.arc(cx, 60, 8, 0, 7); ctx.fill();
+      const guide = run.diff.guide || run.active.guide || state.premium;
+      if (guide) {
+        ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 2;
+        ctx.setLineDash([6, 8]);
+        ctx.beginPath(); ctx.moveTo(cx, 96 + BH); ctx.lineTo(cx, towerTopY()); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      drawBlock(ctx, cx - cur.w/2, 96, cur.w, BH - 3, cur.color, cur.expr, cur.material);
+      // etiqueta de dificuldade
+      const p = PERSONALITIES[cur.expr] || {};
+      const diffDots = Math.min(5, 1 +
+        (cur.material === 'ice' ? 3 : cur.material === 'jelly' ? 2 :
+         cur.material === 'heavy' || cur.material === 'gold' ? 1 : 0) +
+        (p.jitter || p.feint ? 1 : 0));
+      const label = `${'●'.repeat(diffDots)}${'○'.repeat(5-diffDots)} ` +
+        `${MATERIALS[cur.material].label ? MATERIALS[cur.material].label + ' ' : ''}${p.label || ''}`;
+      ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,.55)';
+      const tw = ctx.measureText(label).width + 16;
+      ctx.beginPath(); ctx.roundRect(cx - tw/2, 96 + BH + 4, tw, 20, 10); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(label, cx, 96 + BH + 18);
+    }
+  }
+  for (const o of run.obstacles) {
+    ctx.font = '30px serif'; ctx.textAlign = 'center';
+    ctx.fillText(o.icon, o.x, o.y);
+  }
+  if (run.wind) {
+    ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
+    ctx.fillText(run.wind > 0 ? 'vento →→' : '←← vento', 12, 30);
+  }
+  if (run.combo >= 2) {
+    ctx.font = '900 22px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#facc15';
+    ctx.fillText(`COMBO ×${run.combo}`, W/2, 34);
+  }
+  if (run.toast && performance.now() < run.toastUntil) {
+    ctx.font = '900 26px system-ui'; ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,0,0,.5)';
+    const tw = ctx.measureText(run.toast).width + 28;
+    ctx.beginPath(); ctx.roundRect(W/2 - tw/2, H/2 - 70, tw, 42, 14); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillText(run.toast, W/2, H/2 - 41);
+  }
+  if (run.tower.length <= 3 && !run.over) {
+    ctx.font = 'bold 17px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+    ctx.fillText('TOQUE para soltar o bloco', W/2, H - 110);
+  }
+}
+renderMenu();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,298 @@
+'use strict';
+const crypto = require('crypto');
+const db = require('./db');
+const auth = require('./auth');
+const mp = require('./mercadopago');
+const { PRODUCTS } = require('./catalog');
+const { POWERUPS, VISUALS } = require('./shop');
+const S = require('./state');
+
+function send(res, status, data) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
+}
+async function readBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw) return {};
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+function baseUrl(req) {
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  return `${proto}://${host}`;
+}
+async function requirePlayer(req, res) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const playerId = await auth.verifyToken(token);
+  if (!playerId) { send(res, 401, { error: 'Entre na sua conta para continuar.' }); return null; }
+  const player = await db.getPlayerById(playerId);
+  if (!player) { send(res, 401, { error: 'Conta não encontrada. Entre de novo.' }); return null; }
+  return player;
+}
+
+/**
+ * Confirma um pedido se houver pagamento aprovado com valor exato.
+ * Idempotente: a troca pending→confirmed acontece uma única vez;
+ * só quem vence credita o produto.
+ */
+async function confirmOrderIfPaid(order, payment) {
+  if (!order || order.status !== 'pending' || !payment) return false;
+  if (payment.status !== 'approved') return false;
+  if (String(payment.external_reference || '') !== order.id) return false;
+  if (Math.abs(Number(payment.transaction_amount) - order.amount) > 0.009) return false;
+  const won = await db.confirmOrderOnce(order.id, payment.id);
+  if (!won) return false;
+  const player = await db.getPlayerById(order.playerId);
+  if (player) {
+    S.grantProduct(player.state, order.productId);
+    await db.savePlayerState(player.id, player.state);
+  }
+  return true;
+}
+
+async function checkOrder(order) {
+  if (!order || order.status !== 'pending' || !mp.configured()) return order;
+  try {
+    const payments = await mp.searchPaymentsByReference(order.id);
+    for (const payment of payments) {
+      if (await confirmOrderIfPaid(order, payment)) {
+        return db.getOrder(order.id);
+      }
+    }
+  } catch (e) {
+    console.error('checkOrder falhou:', e.message);
+  }
+  return order;
+}
+
+const routes = {
+  'POST /api/register': async (req, res) => {
+    const { nickname, password } = await readBody(req);
+    const name = String(nickname || '').trim();
+    if (name.length < 3 || name.length > 20) {
+      return send(res, 400, { error: 'Apelido precisa ter de 3 a 20 letras.' });
+    }
+    if (String(password || '').length < 4) {
+      return send(res, 400, { error: 'Senha precisa ter pelo menos 4 caracteres.' });
+    }
+    if (await db.getPlayerByNickname(name)) {
+      return send(res, 409, { error: 'Esse apelido já existe. Entre com sua senha ou escolha outro.' });
+    }
+    const player = {
+      id: crypto.randomUUID(), nickname: name,
+      passHash: auth.hashPassword(String(password)),
+      state: S.defaultState(),
+    };
+    await db.createPlayer(player);
+    send(res, 201, {
+      token: await auth.signToken(player.id), nickname: name,
+      state: S.publicState(player.state),
+    });
+  },
+
+  'POST /api/login': async (req, res) => {
+    const { nickname, password } = await readBody(req);
+    const player = await db.getPlayerByNickname(String(nickname || '').trim());
+    if (!player || !auth.verifyPassword(String(password || ''), player.passHash)) {
+      return send(res, 401, { error: 'Apelido ou senha errados.' });
+    }
+    send(res, 200, {
+      token: await auth.signToken(player.id), nickname: player.nickname,
+      state: S.publicState(player.state),
+    });
+  },
+
+  'GET /api/me': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    send(res, 200, { nickname: player.nickname, state: S.publicState(player.state) });
+  },
+
+  'POST /api/sync': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const body = await readBody(req);
+    S.refreshLives(player.state);
+    S.mergeProgress(player.state, body.progress);
+    let credited = 0;
+    if (body.coinsEarned) credited = S.creditGameplayCoins(player.state, body.coinsEarned);
+    if (body.useLife) {
+      if (player.state.lives > 0) {
+        player.state.lives -= 1;
+        if (player.state.lives === S.maxLives(player.state) - 1) {
+          player.state.livesUpdatedAt = Date.now();
+        }
+      }
+    }
+    if (body.usePowerup) {
+      const id = String(body.usePowerup);
+      if ((player.state.inventory[id] || 0) > 0) player.state.inventory[id] -= 1;
+    }
+    await db.savePlayerState(player.id, player.state);
+    send(res, 200, { state: S.publicState(player.state), credited });
+  },
+
+  'POST /api/chest': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const today = new Date().toISOString().slice(0, 10);
+    if (player.state.lastChestDay === today) {
+      return send(res, 409, { error: 'Baú grátis já aberto hoje. Volta amanhã!' });
+    }
+    player.state.lastChestDay = today;
+    let coins = 50 + Math.floor(Math.random() * 61); // 50–110
+    if (S.isPremium(player.state)) coins = Math.round(coins * 1.5);
+    player.state.coins += coins;
+    await db.savePlayerState(player.id, player.state);
+    send(res, 200, { coins, state: S.publicState(player.state) });
+  },
+
+  'POST /api/buy-with-coins': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const { itemId } = await readBody(req);
+    const powerup = POWERUPS.find(p => p.id === itemId);
+    const visual = VISUALS.find(v => v.id === itemId);
+    const item = powerup || visual;
+    if (!item) return send(res, 404, { error: 'Item não encontrado.' });
+    if (item.premiumOnly && !S.isPremium(player.state)) {
+      return send(res, 403, { error: 'Item exclusivo do Premium.' });
+    }
+    if (visual && player.state.ownedVisuals.includes(visual.id)) {
+      player.state.equipped[visual.slot] = visual.id;
+      await db.savePlayerState(player.id, player.state);
+      return send(res, 200, { state: S.publicState(player.state), equipped: true });
+    }
+    if (player.state.coins < item.price) {
+      return send(res, 402, { error: 'Moedas insuficientes.' });
+    }
+    player.state.coins -= item.price;
+    if (powerup) {
+      player.state.inventory[powerup.id] = (player.state.inventory[powerup.id] || 0) + 1;
+      if (powerup.id === 'refill') {
+        player.state.lives = S.maxLives(player.state);
+        player.state.livesUpdatedAt = Date.now();
+      }
+    } else {
+      player.state.ownedVisuals.push(visual.id);
+      player.state.equipped[visual.slot] = visual.id;
+    }
+    await db.savePlayerState(player.id, player.state);
+    send(res, 200, { state: S.publicState(player.state) });
+  },
+
+  'GET /api/shop': async (req, res) => {
+    send(res, 200, {
+      products: Object.values(PRODUCTS),
+      powerups: POWERUPS, visuals: VISUALS,
+      paymentAutomatic: mp.configured(),
+    });
+  },
+
+  'GET /api/ranking': async (req, res) => {
+    const players = await db.listPlayers();
+    const ranking = players.map(p => ({
+      nickname: p.nickname,
+      phase: p.state.unlockedPhase || 1,
+      stars: Object.values(p.state.stars || {}).reduce((a, b) => a + b, 0),
+      best: Math.max(0, ...Object.values(p.state.best || {})),
+    })).sort((a, b) => b.phase - a.phase || b.stars - a.stars || b.best - a.best)
+      .slice(0, 20);
+    send(res, 200, { ranking });
+  },
+
+  'POST /api/orders': async (req, res) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const { productId } = await readBody(req);
+    const product = PRODUCTS[productId];
+    if (!product) return send(res, 404, { error: 'Produto não encontrado.' });
+    const orderId = `tm-${crypto.randomUUID()}`;
+    if (!mp.configured()) {
+      // Sem MP_ACCESS_TOKEN na hospedagem: erro claro + link reserva.
+      return send(res, 503, {
+        error: 'Pagamento automático ainda não configurado (falta MP_ACCESS_TOKEN na hospedagem).',
+        fallbackLink: product.fallbackLink,
+      });
+    }
+    let preference;
+    try {
+      preference = await mp.createPreference({
+        orderId, title: product.title, amount: product.price, baseUrl: baseUrl(req),
+      });
+    } catch (e) {
+      console.error('createPreference falhou:', e.status, e.message);
+      return send(res, 502, {
+        error: 'Não consegui abrir o pagamento agora. Tenta de novo em instantes.',
+        fallbackLink: product.fallbackLink,
+      });
+    }
+    await db.createOrder({
+      id: orderId, playerId: player.id, productId: product.id,
+      amount: product.price, preferenceId: preference.preferenceId,
+    });
+    send(res, 201, { orderId, initPoint: preference.initPoint, automatic: true });
+  },
+
+  'GET /api/orders/check': async (req, res, url) => {
+    const player = await requirePlayer(req, res);
+    if (!player) return;
+    const orderId = url.searchParams.get('id') || '';
+    let order = await db.getOrder(orderId);
+    if (!order || order.playerId !== player.id) {
+      return send(res, 404, { error: 'Pedido não encontrado.' });
+    }
+    order = await checkOrder(order);
+    const fresh = await db.getPlayerById(player.id);
+    send(res, 200, {
+      status: order.status, state: S.publicState(fresh.state),
+    });
+  },
+
+  // Webhook do Mercado Pago: o aviso traz só o id; sempre confirmamos na API.
+  'POST /api/webhook': async (req, res, url) => {
+    const body = await readBody(req);
+    const type = body.type || url.searchParams.get('type') || '';
+    const paymentId = (body.data && body.data.id) || url.searchParams.get('data.id') || '';
+    // Responde 200 rápido; processa sem travar a resposta do Mercado Pago.
+    send(res, 200, { ok: true });
+    if (type !== 'payment' || !paymentId || !mp.configured()) return;
+    try {
+      const payment = await mp.getPayment(paymentId);
+      const order = await db.getOrder(String(payment.external_reference || ''));
+      await confirmOrderIfPaid(order, payment);
+    } catch (e) {
+      console.error('webhook falhou:', e.message);
+    }
+  },
+
+  'GET /api/health': async (req, res) => {
+    send(res, 200, {
+      ok: true,
+      database: db.usingPostgres ? 'postgres' : 'arquivo-local (só para teste)',
+      paymentAutomatic: mp.configured(),
+    });
+  },
+};
+
+async function handler(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const key = `${req.method} ${url.pathname}`;
+  const route = routes[key];
+  if (!route) return send(res, 404, { error: 'Rota não encontrada.' });
+  try {
+    await route(req, res, url);
+  } catch (e) {
+    console.error(key, e);
+    if (!res.writableEnded) {
+      send(res, 500, { error: 'Erro interno. Tenta de novo em instantes.' });
+    }
+  }
+}
+
+module.exports = { handler, confirmOrderIfPaid, checkOrder };
