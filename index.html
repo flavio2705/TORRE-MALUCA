@@ -496,7 +496,7 @@ const DIFFS = {
 /* ================= estado ================= */
 let token = localStorage.getItem('tm_token') || '';
 let nickname = localStorage.getItem('tm_nickname') || '';
-const LIFE_RECHARGE_MS = 120 * 1000; // 1 vida a cada 120s, igual ao servidor
+const LIFE_RECHARGE_MS = 120 * 60 * 1000; // 1 vida a cada 120 minutos, igual ao servidor
 let state = JSON.parse(localStorage.getItem('tm_state') || 'null') || {
   coins:120, lives:5, maxLives:5, livesUpdatedAt:Date.now(), unlockedPhase:1, stars:{}, best:{},
   inventory:{}, ownedVisuals:['hook-basic','bg-basic','block-basic'],
@@ -537,7 +537,7 @@ function applyState(s) {
   }
   saveLocal(); renderMenu();
 }
-/* Recarga de vidas espelhando o servidor: 1 vida a cada 120s a partir de
+/* Recarga de vidas espelhando o servidor: 1 vida a cada 120 minutos a partir de
    livesUpdatedAt. Retorna true se algo mudou (pra salvar só quando precisa). */
 function refreshLivesLocal(now = Date.now()) {
   const max = state.maxLives || 5;
@@ -557,9 +557,12 @@ function refreshLivesLocal(now = Date.now()) {
 }
 function fmtCountdown(ms) {
   const sec = Math.max(1, Math.ceil(ms / 1000));
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
-/* Relógio da próxima vida junto à pílula: ❤️ 3/5 · +1 em 1:45.
+/* Relógio da próxima vida junto à pílula: ❤️ 3/5 · +1 em 1:59:32.
    Some quando as vidas enchem. Atualiza a cada segundo (intervalo abaixo). */
 function updateLivesClock() {
   if (refreshLivesLocal()) saveLocal();

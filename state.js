@@ -3,7 +3,7 @@ const { PRODUCTS } = require('./catalog');
 
 const FREE_LIVES = 5;
 const PREMIUM_LIVES = 25;
-const LIFE_RECHARGE_MS = 120 * 1000; // 1 vida a cada 120s (pedido do Flávio)
+const LIFE_RECHARGE_MS = 120 * 60 * 1000; // 1 vida a cada 120 minutos (pedido do Flávio)
 
 function defaultState() {
   return {

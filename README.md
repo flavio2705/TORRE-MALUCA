@@ -113,5 +113,5 @@ Redeploy. Se aparecer "Chave do dono errada", confira a chave digitada.
 Preços do jogo: **Premium R$ 15,00/mês** (25 vidas, moedas em 1,5x,
 reviver grátis 1x por partida, guia no Hard, 10 itens exclusivos),
 moedas **600/R$ 4,90**, **1.800/R$ 9,90**, **5.000/R$ 13,99**.
-Vidas: recarrega **1 a cada 120 segundos** (relógio contando no menu)
+Vidas: recarrega **1 a cada 120 minutos** (2 horas; relógio contando no menu)
 e encher as vidas na hora custa **200 moedas** na loja.
