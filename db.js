@@ -104,9 +104,11 @@ const db = {
     if (DATABASE_URL) {
       await ensureSchema();
       await getPool().query(
-        `INSERT INTO orders (id, player_id, product_id, amount, status, preference_id)
-         VALUES ($1,$2,$3,$4,'pending',$5)`,
-        [order.id, order.playerId, order.productId, order.amount, order.preferenceId || null]);
+        `INSERT INTO orders (id, player_id, product_id, amount, status, preference_id, payment_id)
+         VALUES ($1,$2,$3,$4,'pending',$5,$6)`,
+        [order.id, order.playerId, order.productId, order.amount,
+          order.preferenceId || null,
+          order.paymentId != null ? String(order.paymentId) : null]);
       return order;
     }
     const d = readFile(); d.orders[order.id] = { ...order, status: 'pending' }; writeFile(d);

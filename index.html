@@ -237,6 +237,15 @@
     background:var(--teal); color:#07332a; border:3px solid #17203d;
     border-radius:18px; box-shadow:0 4px 0 #17203d; }
   .btn-teal:active{ transform:translateY(3px); box-shadow:0 1px 0 #17203d; }
+  /* Pix direto na folha de pagamento */
+  .pix-qr{ display:block; width:min(252px,70vw); height:auto; margin:10px auto 4px;
+    background:#fff; padding:12px; border-radius:20px;
+    border:3px solid #17203d; box-shadow:0 5px 0 #17203d; }
+  .pix-wait{ color:var(--teal); font-weight:900; font-size:14.5px; margin:8px 0 2px; }
+  .pix-code{ width:100%; padding:11px 12px; border-radius:14px; resize:none;
+    border:2.5px dashed var(--card-line); background:var(--card); color:var(--muted);
+    font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11px;
+    word-break:break-all; margin:8px 0 0; }
   a{ text-decoration:none; }
   @media (prefers-reduced-motion: reduce){
     #hint{ animation:none; } .panel,.overlay .box{ animation:none; }
@@ -674,7 +683,7 @@ function renderShop() {
         div.innerHTML = `<h3>👑 Torre Premium</h3>
           <ul>${(p.perks || []).map(x => `<li>${x}</li>`).join('')}</ul>`;
         const btn = document.createElement('button'); btn.className = 'btn-buy';
-        btn.textContent = state.premium ? 'Premium ativo ✓' : `${money(p.price)}/mês · Mercado Pago`;
+        btn.textContent = state.premium ? 'Premium ativo ✓' : `${money(p.price)}/mês · Pix`;
         btn.onclick = () => startPurchase(p);
         div.appendChild(btn); list.appendChild(div);
       }
@@ -692,7 +701,7 @@ function renderShop() {
     list.appendChild(grid);
     const note = document.createElement('p'); note.className = 'muted';
     note.style.cssText = 'font-size:12px;text-align:center';
-    note.textContent = 'Pagamento pelo Mercado Pago (Pix ou cartão). A confirmação é automática: assim que o pagamento aprovar, libera na tua conta, sem precisar avisar ninguém. Moedas também dá pra ganhar jogando: encaixe perfeito, bloco bônus e meta da fase.';
+    note.textContent = 'Pagamento por Pix de qualquer banco, direto aqui no jogo (cartão também dá). A confirmação é automática: assim que o pagamento aprovar, libera na tua conta, sem precisar avisar ninguém. Moedas também dá pra ganhar jogando: encaixe perfeito, bloco bônus e meta da fase.';
     list.appendChild(note);
   }
 }
@@ -753,50 +762,173 @@ async function buyWithCoins(item) {
   } catch (e) { alert(e.message); }
 }
 
-/* ================= compra com dinheiro real ================= */
-let payPoll = null;
-async function startPurchase(product) {
+/* ================= compra com dinheiro real =================
+   Pix direto é o caminho principal: QR code + copia e cola aqui na tela,
+   pagável de qualquer banco, sem entrar no Mercado Pago. Cartão pela
+   página do Mercado Pago fica como alternativa secundária. */
+let payPoll = null, payCountdown = null, payOrderId = null;
+function stopPayTimers() {
+  clearInterval(payPoll); clearInterval(payCountdown);
+  payPoll = null; payCountdown = null;
+}
+async function startPurchase(product, opts = {}) {
   if (!token) { show('screen-account'); return; }
   const overlay = $('overlay-pay'), text = $('pay-text'), actions = $('pay-actions');
   overlay.classList.add('active');
-  text.textContent = 'Abrindo pagamento no Mercado Pago…';
+  stopPayTimers();
+  text.textContent = opts.method === 'card'
+    ? 'Abrindo pagamento com cartão…' : 'Gerando teu Pix…';
   actions.innerHTML = '';
+  const savedEmail = opts.email || localStorage.getItem('tm-payer-email') || '';
   try {
     const r = await api('/api/orders', { method:'POST',
-      body: JSON.stringify({ productId: product.id }) });
-    text.innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>
-      Paga no Mercado Pago (Pix ou cartão). A confirmação é automática:
-      assim que aprovar, libera na tua conta 🎉`;
-    actions.innerHTML = `
-      <a href="${r.initPoint}" target="_blank" rel="noopener">
-        <button class="btn-mp">Pagar no Mercado Pago</button></a>
-      <button class="btn-teal" id="pay-check">Já paguei</button>
-      <button class="btn-ghost" id="pay-close">Fechar (confere sozinho)</button>`;
-    const check = async () => {
-      try {
-        const c = await api(`/api/orders/check?id=${encodeURIComponent(r.orderId)}`);
-        if (c.status === 'confirmed') {
-          clearInterval(payPoll);
-          applyState(c.state);
-          text.textContent = 'Pagamento confirmado! Já liberou na tua conta 🎉';
-          actions.innerHTML = '<button class="btn-big" id="pay-done">Beleza!</button>';
-          $('pay-done').onclick = () => { overlay.classList.remove('active'); renderShop(); };
-        }
-      } catch { /* tenta de novo no próximo ciclo */ }
-    };
-    $('pay-check').onclick = check;
-    $('pay-close').onclick = () => { overlay.classList.remove('active'); };
-    clearInterval(payPoll);
-    payPoll = setInterval(check, 8000);
+      body: JSON.stringify({
+        productId: product.id,
+        method: opts.method || 'pix',
+        email: opts.email || undefined,
+        replacesOrderId: opts.replacesOrderId || undefined,
+      }) });
+    if (r.alreadyConfirmed) return showPayConfirmed(product, r.state);
+    payOrderId = r.orderId;
+    if (r.method === 'card') showCardPayment(product, r, savedEmail);
+    else showPixPayment(product, r, savedEmail);
+    pollPayOrder(product, r.orderId, savedEmail);
   } catch (e) {
+    if (e.data && e.data.needEmail) return showPayEmail(product, e.message);
     text.textContent = e.message;
     actions.innerHTML = `
       ${e.data && e.data.fallbackLink
         ? `<a href="${e.data.fallbackLink}" target="_blank" rel="noopener">
              <button class="btn-mp">Pagar pelo link</button></a>` : ''}
+      <button class="btn-ghost" id="pay-retry">Tentar de novo</button>
       <button class="btn-ghost" id="pay-close">Fechar</button>`;
-    $('pay-close').onclick = () => overlay.classList.remove('active');
+    $('pay-retry').onclick = () => startPurchase(product, opts);
+    $('pay-close').onclick = () => { stopPayTimers(); overlay.classList.remove('active'); };
   }
+}
+function showPayConfirmed(product, state) {
+  stopPayTimers();
+  if (state) applyState(state);
+  $('pay-text').textContent = 'Pagamento confirmado! Já liberou na tua conta 🎉';
+  $('pay-actions').innerHTML = '<button class="btn-big" id="pay-done">Beleza!</button>';
+  $('pay-done').onclick = () => { $('overlay-pay').classList.remove('active'); renderShop(); };
+}
+function showPixPayment(product, r, email) {
+  const text = $('pay-text'), actions = $('pay-actions');
+  text.innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>
+    Escaneia o QR ou copia o código e paga no Pix de <b>qualquer banco</b>.
+    Assim que aprovar, libera sozinho aqui 🎉`;
+  actions.innerHTML = `
+    <img class="pix-qr" alt="QR code do Pix"
+      src="data:image/png;base64,${r.pix.qrCodeBase64}">
+    <p class="pix-wait">⏳ Aguardando pagamento… <span id="pix-timer"></span></p>
+    <button class="btn-teal" id="pix-copy">📋 Copiar código Pix</button>
+    <textarea class="pix-code" id="pix-code" readonly rows="3"></textarea>
+    <button class="btn-ghost" id="pay-card">Prefiro pagar com cartão</button>
+    <button class="btn-ghost" id="pay-close">Fechar (confere sozinho)</button>`;
+  $('pix-code').value = r.pix.qrCode;
+  $('pix-copy').onclick = async () => {
+    const btn = $('pix-copy');
+    try {
+      await navigator.clipboard.writeText(r.pix.qrCode);
+    } catch {
+      const code = $('pix-code');
+      code.select(); code.setSelectionRange(0, code.value.length);
+      document.execCommand('copy');
+    }
+    btn.textContent = 'Código copiado ✓ cola no teu banco';
+  };
+  $('pay-card').onclick = () => startPurchase(product,
+    { method: 'card', email: email || undefined, replacesOrderId: r.orderId });
+  $('pay-close').onclick = () => {
+    clearInterval(payCountdown);
+    $('overlay-pay').classList.remove('active');
+  };
+  // Contagem até o Pix expirar (30 min); ao zerar, confere uma última vez
+  // e oferece gerar um novo.
+  const expires = new Date(r.pix.expiresAt).getTime();
+  const tick = () => {
+    const left = expires - Date.now();
+    const el = $('pix-timer');
+    if (!el) { clearInterval(payCountdown); return; }
+    if (left <= 0) {
+      clearInterval(payCountdown);
+      checkPayOrder(product, r.orderId, email, true);
+      return;
+    }
+    const m = Math.floor(left / 60000), s = Math.floor((left % 60000) / 1000);
+    el.textContent = `vale por ${m}:${String(s).padStart(2, '0')}`;
+  };
+  tick();
+  payCountdown = setInterval(tick, 1000);
+}
+function showCardPayment(product, r, email) {
+  const text = $('pay-text'), actions = $('pay-actions');
+  text.innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>
+    Paga com cartão na página do Mercado Pago. A confirmação é automática:
+    assim que aprovar, libera na tua conta 🎉
+    ${r.replacedCancelled === false
+      ? '<br><b>Não paga o Pix anterior</b>, pra não pagar duas vezes.' : ''}`;
+  actions.innerHTML = `
+    <a href="${r.initPoint}" target="_blank" rel="noopener">
+      <button class="btn-mp">Pagar com cartão</button></a>
+    <button class="btn-teal" id="pay-check">Já paguei</button>
+    <button class="btn-ghost" id="pay-pix-again">Voltar pro Pix</button>
+    <button class="btn-ghost" id="pay-close">Fechar (confere sozinho)</button>`;
+  $('pay-check').onclick = () => checkPayOrder(product, r.orderId, email);
+  $('pay-pix-again').onclick = () => startPurchase(product,
+    { email: email || undefined, replacesOrderId: r.orderId });
+  $('pay-close').onclick = () => $('overlay-pay').classList.remove('active');
+}
+function showPayEmail(product, message) {
+  const text = $('pay-text'), actions = $('pay-actions');
+  text.innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>${message}`;
+  actions.innerHTML = `
+    <input id="pay-email" type="email" inputmode="email" autocomplete="email"
+      placeholder="teu@email.com">
+    <button class="btn-teal" id="pay-email-go">Gerar Pix</button>
+    <button class="btn-ghost" id="pay-close">Fechar</button>`;
+  $('pay-email').value = localStorage.getItem('tm-payer-email') || '';
+  $('pay-email-go').onclick = () => {
+    const email = $('pay-email').value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      text.innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>
+        Esse e-mail parece inválido. Confere e tenta de novo.`;
+      return;
+    }
+    localStorage.setItem('tm-payer-email', email);
+    startPurchase(product, { email });
+  };
+  $('pay-close').onclick = () => $('overlay-pay').classList.remove('active');
+}
+function showPayDead(product, orderId, email, message) {
+  stopPayTimers();
+  $('pay-text').innerHTML = `<b>${product.title}</b> · ${money(product.price)}<br>${message}`;
+  $('pay-actions').innerHTML = `
+    <button class="btn-teal" id="pay-new-pix">Gerar novo Pix</button>
+    <button class="btn-ghost" id="pay-close">Fechar</button>`;
+  $('pay-new-pix').onclick = () => startPurchase(product,
+    { email: email || undefined, replacesOrderId: orderId });
+  $('pay-close').onclick = () => $('overlay-pay').classList.remove('active');
+}
+async function checkPayOrder(product, orderId, email, finalCheck = false) {
+  try {
+    const c = await api(`/api/orders/check?id=${encodeURIComponent(orderId)}`);
+    if (orderId !== payOrderId) return; // já trocou de pedido
+    if (c.status === 'confirmed') return showPayConfirmed(product, c.state);
+    if (['cancelled', 'rejected'].includes(c.paymentStatus)) {
+      return showPayDead(product, orderId, email,
+        'Esse Pix expirou ou foi recusado, sem cobrança. Gera um novo aqui:');
+    }
+    if (finalCheck) {
+      return showPayDead(product, orderId, email,
+        'Esse código Pix expirou, sem cobrança. Gera um novo aqui:');
+    }
+  } catch { /* tenta de novo no próximo ciclo */ }
+}
+function pollPayOrder(product, orderId, email) {
+  clearInterval(payPoll);
+  payPoll = setInterval(() => checkPayOrder(product, orderId, email), 4000);
 }
 /* Voltou do Mercado Pago (?pagamento=ok&pedido=...): confere o pedido. */
 (async () => {

@@ -1,8 +1,9 @@
 # Torre Maluca — como publicar (grátis, sem pastas)
 
 Este é o jogo completo, com **confirmação automática de pagamento do
-Mercado Pago**: o jogador paga (Pix ou cartão) e o Premium/moedas liberam
-sozinhos na conta dele.
+Mercado Pago**: o jogador paga por **Pix de qualquer banco** (QR code e
+código copia e cola direto na tela do jogo, sem entrar no Mercado Pago;
+cartão também dá) e o Premium/moedas liberam sozinhos na conta dele.
 
 **Todos os arquivos ficam soltos, sem pasta nenhuma.** São estes 14:
 
@@ -66,8 +67,9 @@ Nunca mande ele no chat, nem coloque dentro dos arquivos do jogo.
 ## 6. Testar antes de divulgar (importante)
 
 1. Abra o link, crie uma conta de jogador e jogue uma partida.
-2. Na Loja → Moedas, compre o pacote de **R$ 4,90** pagando de verdade
-   (Pix). Em poucos segundos tem que aparecer
+2. Na Loja → Moedas, compre o pacote de **R$ 4,90** pagando de verdade:
+   o QR code e o código copia e cola aparecem na tela do jogo — pague
+   pelo Pix de qualquer banco. Em poucos segundos tem que aparecer
    **"Pagamento confirmado! Já liberou na tua conta 🎉"** e as 600 moedas
    caírem.
 3. Se confirmar sozinho, está tudo certo: pode divulgar.

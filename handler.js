@@ -55,19 +55,27 @@ async function confirmOrderIfPaid(order, payment) {
   return true;
 }
 
+/**
+ * Verificação ativa: busca os pagamentos do pedido na API.
+ * Retorna { order, payment } — payment é o pagamento mais recente
+ * (para a tela saber se o Pix expirou/foi recusado/cancelado).
+ */
 async function checkOrder(order) {
-  if (!order || order.status !== 'pending' || !mp.configured()) return order;
+  if (!order || order.status !== 'pending' || !mp.configured()) {
+    return { order, payment: null };
+  }
   try {
     const payments = await mp.searchPaymentsByReference(order.id);
     for (const payment of payments) {
       if (await confirmOrderIfPaid(order, payment)) {
-        return db.getOrder(order.id);
+        return { order: await db.getOrder(order.id), payment };
       }
     }
+    return { order, payment: payments[0] || null };
   } catch (e) {
     console.error('checkOrder falhou:', e.message);
+    return { order, payment: null };
   }
-  return order;
 }
 
 const routes = {
@@ -209,10 +217,9 @@ const routes = {
   'POST /api/orders': async (req, res) => {
     const player = await requirePlayer(req, res);
     if (!player) return;
-    const { productId } = await readBody(req);
+    const { productId, method, email, replacesOrderId } = await readBody(req);
     const product = PRODUCTS[productId];
     if (!product) return send(res, 404, { error: 'Produto não encontrado.' });
-    const orderId = `tm-${crypto.randomUUID()}`;
     if (!mp.configured()) {
       // Sem MP_ACCESS_TOKEN na hospedagem: erro claro + link reserva.
       return send(res, 503, {
@@ -220,37 +227,122 @@ const routes = {
         fallbackLink: product.fallbackLink,
       });
     }
-    let preference;
+    // Trocando de forma de pagar / gerando Pix novo: confere o pedido antigo
+    // antes (se já pagou, não gera cobrança nova) e cancela o Pix pendente
+    // dele, pra ninguém pagar duas vezes.
+    let replacedCancelled = null;
+    if (replacesOrderId) {
+      const old = await db.getOrder(String(replacesOrderId));
+      if (old && old.playerId === player.id && old.status === 'pending') {
+        const checked = await checkOrder(old);
+        if (checked.order.status === 'confirmed') {
+          const fresh = await db.getPlayerById(player.id);
+          return send(res, 200, {
+            alreadyConfirmed: true, orderId: old.id,
+            state: S.publicState(fresh.state),
+          });
+        }
+        if (old.paymentId) {
+          try {
+            await mp.cancelPayment(old.paymentId);
+            replacedCancelled = true;
+          } catch (e) {
+            console.error('cancelPayment falhou:', e.status, e.message);
+            replacedCancelled = false;
+          }
+        }
+      }
+    }
+    const orderId = `tm-${crypto.randomUUID()}`;
+
+    if (method === 'card') {
+      // Alternativa secundária: cartão pela página do Mercado Pago.
+      let preference;
+      try {
+        preference = await mp.createPreference({
+          orderId, title: product.title, amount: product.price, baseUrl: baseUrl(req),
+        });
+      } catch (e) {
+        console.error('createPreference falhou:', e.status, e.message);
+        return send(res, 502, {
+          error: 'Não consegui abrir o pagamento agora. Tenta de novo em instantes.',
+          fallbackLink: product.fallbackLink,
+        });
+      }
+      await db.createOrder({
+        id: orderId, playerId: player.id, productId: product.id,
+        amount: product.price, preferenceId: preference.preferenceId,
+      });
+      return send(res, 201, {
+        orderId, method: 'card', initPoint: preference.initPoint,
+        automatic: true, replacedCancelled,
+      });
+    }
+
+    // Caminho principal: Pix direto, QR + copia e cola na tela do jogo,
+    // pagável de qualquer banco, sem entrar no Mercado Pago.
+    // A API exige payer.email: primeiro tentamos um e-mail genérico do
+    // próprio jogo (jogador não digita nada); se o Mercado Pago recusar,
+    // pedimos o e-mail do jogador e ele tenta de novo.
+    const givenEmail = String(email || '').trim().toLowerCase();
+    if (givenEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(givenEmail)) {
+      return send(res, 400, {
+        error: 'Esse e-mail parece inválido. Confere e tenta de novo.',
+        needEmail: true,
+      });
+    }
+    const payerEmail = givenEmail || `pix.${orderId.slice(3, 15)}@example.com`;
+    let pix;
     try {
-      preference = await mp.createPreference({
-        orderId, title: product.title, amount: product.price, baseUrl: baseUrl(req),
+      pix = await mp.createPixPayment({
+        orderId, title: product.title, amount: product.price,
+        baseUrl: baseUrl(req), payerEmail, payerName: player.nickname,
+        expiresInMinutes: 30,
       });
     } catch (e) {
-      console.error('createPreference falhou:', e.status, e.message);
+      console.error('createPixPayment falhou:', e.status, e.message,
+        JSON.stringify(e.body || {}).slice(0, 500));
+      if (mp.isPayerEmailError(e)) {
+        return send(res, 422, {
+          error: givenEmail
+            ? 'O Mercado Pago recusou esse e-mail. Tenta outro e-mail pra gerar o Pix.'
+            : 'Pra gerar o Pix, o Mercado Pago pede um e-mail. Digita o teu aqui:',
+          needEmail: true,
+        });
+      }
       return send(res, 502, {
-        error: 'Não consegui abrir o pagamento agora. Tenta de novo em instantes.',
+        error: 'Não consegui gerar o Pix agora. Tenta de novo em instantes.',
         fallbackLink: product.fallbackLink,
       });
     }
     await db.createOrder({
       id: orderId, playerId: player.id, productId: product.id,
-      amount: product.price, preferenceId: preference.preferenceId,
+      amount: product.price, paymentId: pix.paymentId,
     });
-    send(res, 201, { orderId, initPoint: preference.initPoint, automatic: true });
+    send(res, 201, {
+      orderId, method: 'pix', automatic: true, replacedCancelled,
+      pix: {
+        paymentId: pix.paymentId, qrCode: pix.qrCode,
+        qrCodeBase64: pix.qrCodeBase64, expiresAt: pix.expiresAt,
+      },
+    });
   },
 
   'GET /api/orders/check': async (req, res, url) => {
     const player = await requirePlayer(req, res);
     if (!player) return;
     const orderId = url.searchParams.get('id') || '';
-    let order = await db.getOrder(orderId);
-    if (!order || order.playerId !== player.id) {
+    const found = await db.getOrder(orderId);
+    if (!found || found.playerId !== player.id) {
       return send(res, 404, { error: 'Pedido não encontrado.' });
     }
-    order = await checkOrder(order);
+    const { order, payment } = await checkOrder(found);
     const fresh = await db.getPlayerById(player.id);
     send(res, 200, {
-      status: order.status, state: S.publicState(fresh.state),
+      status: order.status,
+      paymentStatus: payment ? payment.status : null,
+      paymentStatusDetail: payment ? (payment.status_detail || null) : null,
+      state: S.publicState(fresh.state),
     });
   },
 

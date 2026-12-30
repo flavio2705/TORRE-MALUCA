@@ -94,6 +94,125 @@ const { PRODUCTS } = require('./catalog');
   assert.ok(premium.state.premiumUntil > Date.now());
   console.log('ok Premium libera com 25 vidas');
 
+  // ---- Pix direto (API do Mercado Pago simulada, sem pagamento real) ----
+  process.env.MP_ACCESS_TOKEN = 'TEST-token-falso-so-para-teste-local';
+  const realFetch = fetch;
+  const mockPayments = {}; // external_reference -> pagamento simulado
+  let lastPixBody = null;
+  const cancelledIds = [];
+  const jsonRes = (status, data) => ({
+    ok: status >= 200 && status < 300, status,
+    text: async () => JSON.stringify(data),
+  });
+  global.fetch = async (url, opts = {}) => {
+    url = String(url);
+    if (!url.startsWith('https://api.mercadopago.com')) return realFetch(url, opts);
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    if (url.endsWith('/v1/payments') && opts.method === 'POST') {
+      lastPixBody = body;
+      // simula o Mercado Pago recusando o e-mail genérico do jogo
+      if (body.payer.email.endsWith('@example.com')) {
+        return jsonRes(403, { message: 'Payer email forbidden', status: 403,
+          cause: [{ description: 'payer email forbidden' }] });
+      }
+      const payment = {
+        id: 700000 + Object.keys(mockPayments).length + 1,
+        status: 'pending', status_detail: 'pending_waiting_transfer',
+        external_reference: body.external_reference,
+        transaction_amount: body.transaction_amount,
+        date_of_expiration: body.date_of_expiration,
+      };
+      mockPayments[body.external_reference] = payment;
+      return jsonRes(201, { ...payment, point_of_interaction: { type: 'PIX',
+        transaction_data: {
+          qr_code: '00020126PIX-COPIA-E-COLA-TESTE-' + payment.id,
+          qr_code_base64: 'iVBORw0KGgoAAAANSUhEUg==',
+          ticket_url: 'https://www.mercadopago.com.br/payments/' + payment.id + '/ticket',
+        } } });
+    }
+    if (url.includes('/v1/payments/search')) {
+      const ref = new URL(url).searchParams.get('external_reference');
+      return jsonRes(200, { results: mockPayments[ref] ? [mockPayments[ref]] : [] });
+    }
+    const cancelMatch = url.match(/\/v1\/payments\/(\d+)$/);
+    if (cancelMatch && opts.method === 'PUT') {
+      cancelledIds.push(cancelMatch[1]);
+      const p = Object.values(mockPayments).find(x => String(x.id) === cancelMatch[1]);
+      if (p) p.status = 'cancelled';
+      return jsonRes(200, p || { id: cancelMatch[1], status: 'cancelled' });
+    }
+    if (url.endsWith('/checkout/preferences')) {
+      return jsonRes(201, { id: 'pref-teste',
+        init_point: 'https://www.mercadopago.com.br/checkout/teste' });
+    }
+    throw new Error('mock sem rota para ' + url);
+  };
+
+  // Pix sem e-mail do jogador: genérico recusado -> pede o e-mail (422)
+  const pixNoEmail = await j('/api/orders', { method: 'POST', headers: auth,
+    body: JSON.stringify({ productId: 'coins600' }) });
+  assert.equal(pixNoEmail.status, 422, JSON.stringify(pixNoEmail.body));
+  assert.equal(pixNoEmail.body.needEmail, true);
+  console.log('ok Pix: e-mail genérico recusado pede o e-mail do jogador');
+
+  // Pix com e-mail: QR + copia e cola, valor exato, expira em ~30 min
+  const pix = await j('/api/orders', { method: 'POST', headers: auth,
+    body: JSON.stringify({ productId: 'coins600', email: 'jogador@teste.com' }) });
+  assert.equal(pix.status, 201, JSON.stringify(pix.body));
+  assert.equal(pix.body.method, 'pix');
+  assert.match(pix.body.pix.qrCode, /PIX-COPIA-E-COLA-TESTE/);
+  assert.ok(pix.body.pix.qrCodeBase64.length > 5);
+  assert.equal(lastPixBody.payment_method_id, 'pix');
+  assert.equal(lastPixBody.transaction_amount, 4.90);
+  assert.equal(lastPixBody.external_reference, pix.body.orderId);
+  assert.equal(lastPixBody.payer.email, 'jogador@teste.com');
+  assert.match(lastPixBody.notification_url, /\/api\/webhook$/);
+  const expiresInMin = (new Date(pix.body.pix.expiresAt) - Date.now()) / 60000;
+  assert.ok(expiresInMin > 25 && expiresInMin <= 30, 'expira em ' + expiresInMin);
+  console.log('ok Pix criado (QR + copia e cola, R$ 4,90, expira em 30 min)');
+
+  // pendente não libera; aprovado libera 600 uma única vez
+  const coinsBefore = (await db.getPlayerById(player.id)).state.coins;
+  let check = await j('/api/orders/check?id=' + pix.body.orderId, { headers: auth });
+  assert.equal(check.body.status, 'pending');
+  assert.equal(check.body.paymentStatus, 'pending');
+  assert.equal((await db.getPlayerById(player.id)).state.coins, coinsBefore);
+  mockPayments[pix.body.orderId].status = 'approved';
+  check = await j('/api/orders/check?id=' + pix.body.orderId, { headers: auth });
+  assert.equal(check.body.status, 'confirmed');
+  assert.equal((await db.getPlayerById(player.id)).state.coins, coinsBefore + 600);
+  check = await j('/api/orders/check?id=' + pix.body.orderId, { headers: auth });
+  assert.equal(check.body.status, 'confirmed');
+  assert.equal((await db.getPlayerById(player.id)).state.coins, coinsBefore + 600);
+  console.log('ok Pix aprovado credita +600 uma única vez (polling idempotente)');
+
+  // Pix expirado/cancelado: tela fica sabendo e dá pra gerar novo
+  const pix2 = await j('/api/orders', { method: 'POST', headers: auth,
+    body: JSON.stringify({ productId: 'coins600', email: 'jogador@teste.com' }) });
+  mockPayments[pix2.body.orderId].status = 'cancelled';
+  check = await j('/api/orders/check?id=' + pix2.body.orderId, { headers: auth });
+  assert.equal(check.body.status, 'pending');
+  assert.equal(check.body.paymentStatus, 'cancelled');
+  assert.equal((await db.getPlayerById(player.id)).state.coins, coinsBefore + 600);
+  const pix3 = await j('/api/orders', { method: 'POST', headers: auth,
+    body: JSON.stringify({ productId: 'coins600', email: 'jogador@teste.com',
+      replacesOrderId: pix2.body.orderId }) });
+  assert.equal(pix3.status, 201);
+  assert.notEqual(pix3.body.orderId, pix2.body.orderId);
+  assert.ok(pix3.body.pix.qrCode);
+  console.log('ok Pix cancelado/expirado não credita e gera novo');
+
+  // cartão como alternativa: cancela o Pix pendente e abre o Checkout Pro
+  const card = await j('/api/orders', { method: 'POST', headers: auth,
+    body: JSON.stringify({ productId: 'coins600', method: 'card',
+      replacesOrderId: pix3.body.orderId }) });
+  assert.equal(card.status, 201, JSON.stringify(card.body));
+  assert.equal(card.body.method, 'card');
+  assert.match(card.body.initPoint, /mercadopago/);
+  assert.ok(cancelledIds.includes(String(mockPayments[pix3.body.orderId].id)));
+  assert.equal(mockPayments[pix3.body.orderId].status, 'cancelled');
+  console.log('ok cartão cancela o Pix pendente (sem pagar duas vezes)');
+
   // baú 1x/dia
   const chest1 = await j('/api/chest', { method: 'POST', headers: auth, body: '{}' });
   assert.equal(chest1.status, 200);
