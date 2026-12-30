@@ -47,10 +47,30 @@ const { PRODUCTS } = require('./catalog');
   assert.equal((pageText.match(/\['(martelada|violãozinho|flauta|sinos|tambor|synth|oud|bolhas|caixinha|valsa|folk|pad|sanfona|cristais|piano|koto|tambores|eco|robô|lava|lua|galáxia|caos)/g) || []).length >= 25, true);
   assert.match(pageText, /const PHASE_MUSIC = \[/);
   assert.match(pageText, /startMusic\(phase\.n\)/);
-  assert.match(pageText, /function finishRun\(won, stars, bonus\) \{\n  run\.over = true;\n  stopMusic\(\);/);
+  assert.match(pageText, /function finishRun\(won, stars, bonus\) \{\n  run\.over = true;\n  run\.lightningFlash = 0;\n  stopMusic\(\);/);
   assert.match(pageText, /\$\('btn-quit'\)\.onclick = \(\) => \{\n  stopMusic\(\);/);
   assert.match(pageText, /else stopMusic\(false\);/);
   assert.match(pageText, /if \(musicWanted\) startMusic\(musicWanted\)/);
+  // trilha de ação: BPM rápido em todas as fases, bateria marcada,
+  // baixo pulsante e andamento que acelera com o perigo da altura
+  const bpms = [...pageText.matchAll(/\['(?:martelada|violãozinho|flauta|sinos|tambor|synth|oud|bolhas|caixinha|valsa|folk|pad|sanfona|cristais|piano|koto|tambores|eco|robô|lava|lua|galáxia|caos)[^']*',\s*(\d+),/g)]
+    .map(m => Number(m[1]));
+  assert.equal(bpms.length, 25);
+  assert.ok(Math.min(...bpms) >= 126, 'BPM mínimo de ação: ' + Math.min(...bpms));
+  assert.match(pageText, /bateria de ação em todas as fases/);
+  assert.match(pageText, /baixo pulsante em toda colcheia/);
+  assert.match(pageText, /m\.bpmEff = style\.bpm \* \(1 \+ musicIntensity \* \.14\)/);
+  // perigo crescente com a altura: vento forte, chuva -> tempestade,
+  // obstáculos mais frequentes, guindaste mais rápido (gradual)
+  assert.match(pageText, /function dangerFor\(floors, phase\)/);
+  assert.match(pageText, /run\.danger = dangerFor\(floors, run\.phase\)/);
+  assert.match(pageText, /windFactorFor\(run\.danger\) \* gust/);
+  assert.match(pageText, /obstacleIntervalFor\(/);
+  assert.match(pageText, /swingFactorFor\(run\.danger \|\| 0\)/);
+  assert.match(pageText, /function drawWeather\(ctx\)/);
+  assert.match(pageText, /'neve'|'areia'|'corrente'|'estrelas'|'cinzas'/);
+  assert.match(pageText, /TEMPESTADE/);
+  assert.match(pageText, /sfx\.thunder\(\)/);
   console.log('ok página inicial');
 
   // health: sem token, automático desligado e dito claramente
@@ -466,6 +486,14 @@ const { PRODUCTS } = require('./catalog');
   assert.match(pageHtml, /Adicionar à Tela de Início/);
   assert.match(pageHtml, /serviceWorker\.register\('\/sw\.js'/);
   assert.match(pageHtml, /Sem internet agora/); // recado bonito de offline
+  // atualização automática: checa ao abrir/voltar, recarrega uma vez,
+  // nunca no meio da partida
+  assert.match(pageHtml, /controllerchange/);
+  assert.match(pageHtml, /registration\.update\(\)/);
+  assert.match(pageHtml, /visibilitychange/);
+  assert.match(pageHtml, /tm_page_tag/); // ETag pega publicação só do index
+  assert.match(pageHtml, /Atualizando\.\.\./);
+  assert.match(pageHtml, /__tmMaybeReload/);
 
   const manifestRes = await fetch(base + '/manifest.webmanifest');
   assert.equal(manifestRes.status, 200);
@@ -501,6 +529,11 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(swRes.headers.get('service-worker-allowed'), '/');
   const swCode = await swRes.text();
   assert.match(swCode, /startsWith\('\/api\/'\)/); // API nunca cacheia
+  assert.match(swCode, /torre-maluca-v2/); // versão do cache subiu
+  assert.match(swCode, /skipWaiting/);
+  assert.match(swCode, /clients\.claim/);
+  assert.match(swCode, /cache: 'no-store'/); // página nunca presa em cache velho
+  assert.match(swCode, /cache: 'reload'/); // precache sempre fresco
 
   // arquivos do servidor continuam escondidos
   for (const secret of ['/handler.js', '/state.js', '/db.js', '/auth.js']) {
@@ -512,26 +545,36 @@ const { PRODUCTS } = require('./catalog');
   const vm = require('vm');
   const listeners = {};
   const store = new Map();
-  const keyOf = req => typeof req === 'string' ? req : new URL(req.url).pathname;
+  const keyOf = req => {
+    const u = typeof req === 'string' ? req : req.url;
+    return u.startsWith('http') ? new URL(u).pathname : u;
+  };
+  const precacheOpts = [];
   const fakeCache = {
-    addAll: async urls => urls.forEach(u => store.set(u, { ok: true, url: u })),
+    addAll: async reqs => reqs.forEach(r => {
+      precacheOpts.push(r.cache);
+      store.set(keyOf(r), { ok: true, url: keyOf(r) });
+    }),
     match: async req => store.get(keyOf(req)),
     put: async (req, res) => store.set(keyOf(req), res),
   };
   let swFetch = async () => { throw new Error('offline'); };
+  const deletedCaches = [];
+  let skipWaitingCalled = false, claimCalled = false;
   const sandbox = {
     console, URL, Error, Promise, Map,
+    Request: class { constructor(url, opts = {}) { this.url = url; this.cache = opts.cache; } },
     fetch: (...a) => swFetch(...a),
     caches: {
       open: async () => fakeCache,
-      keys: async () => ['torre-maluca-v1', 'cache-velho'],
-      delete: async k => k === 'cache-velho',
+      keys: async () => ['torre-maluca-v1', 'torre-maluca-v2', 'cache-velho'],
+      delete: async k => { deletedCaches.push(k); return true; },
     },
   };
   sandbox.self = {
     addEventListener: (name, fn) => { listeners[name] = fn; },
-    skipWaiting: async () => {},
-    clients: { claim: async () => {} },
+    skipWaiting: async () => { skipWaitingCalled = true; },
+    clients: { claim: async () => { claimCalled = true; } },
     location: { origin: base },
   };
   vm.runInNewContext(swCode, sandbox);
@@ -542,8 +585,14 @@ const { PRODUCTS } = require('./catalog');
       '/icon-512.png', '/icon-maskable-512.png']) {
     assert.ok(store.has(u), 'precache ' + u);
   }
+  assert.ok(precacheOpts.every(c => c === 'reload'),
+    'precache ignora cache HTTP (sempre fresco)');
+  assert.equal(skipWaitingCalled, true, 'install chama skipWaiting');
   listeners.activate({ waitUntil: p => { waited = p; } });
   await waited;
+  assert.deepEqual(deletedCaches.sort(), ['cache-velho', 'torre-maluca-v1'],
+    'activate limpa caches antigos e mantém o atual');
+  assert.equal(claimCalled, true, 'activate assume as páginas (clients.claim)');
   // /api/* não passa pelo service worker (rede direta)
   let responded = false;
   listeners.fetch({
@@ -560,18 +609,149 @@ const { PRODUCTS } = require('./catalog');
     waitUntil: () => {},
   });
   assert.equal((await navPromise).url, '/');
-  // navegação online: pega a versão nova e atualiza o cache
+  // navegação online: pega a versão nova (no-store) e atualiza o cache
   const fresh = { ok: true, url: 'versao-nova', clone() { return this; } };
-  swFetch = async () => fresh;
+  let navFetchOpts = null;
+  swFetch = async (url, opts) => { navFetchOpts = opts; return fresh; };
   listeners.fetch({
     request: { method: 'GET', url: base + '/', mode: 'navigate' },
     respondWith: p => { navPromise = p; },
     waitUntil: () => {},
   });
   assert.equal(await navPromise, fresh);
+  assert.equal(navFetchOpts && navFetchOpts.cache, 'no-store',
+    'página buscada sem cache HTTP');
   await new Promise(r => setTimeout(r, 10));
   assert.equal(store.get('/'), fresh);
   console.log('ok PWA (manifesto, ícones 192/512/maskable, sw rede-primeiro + offline, API fora do cache)');
+
+  // ---- atualização automática da página (harness do bloco real) ----
+  const updStart = pageHtml.indexOf('(function autoUpdate()');
+  const updEnd = pageHtml.indexOf('\n})();', updStart);
+  assert.ok(updStart > 0 && updEnd > updStart, 'bloco autoUpdate presente');
+  const updCode = pageHtml.slice(updStart, updEnd + '\n})();'.length);
+
+  function fakePage({ storages, etagRef, clock }) {
+    const screens = {
+      'screen-menu': true, 'screen-ranking': false, 'screen-shop': false,
+      'screen-game': false,
+    };
+    let overlayActive = false;
+    const els = {};
+    const elFor = id => els[id] || (els[id] = {
+      innerHTML: '',
+      classList: {
+        contains: c => c === 'active' ? !!screens[id] : false,
+        add: () => {}, remove: () => {},
+      },
+    });
+    const handlers = {}, docHandlers = {}, timeouts = [], intervals = [];
+    let reloads = 0, regUpdates = 0;
+    const swHandlers = {};
+    const sandbox2 = {
+      console, Promise, Number, String,
+      Date: { now: () => clock.now },
+      window: {},
+      $: elFor,
+      document: {
+        hidden: false,
+        querySelector: sel => sel === '.overlay.active' && overlayActive ? {} : null,
+        addEventListener: (n, fn) => { docHandlers[n] = fn; },
+      },
+      navigator: {
+        serviceWorker: {
+          controller: {}, // já tinha SW: troca de controle = versão nova
+          addEventListener: (n, fn) => { swHandlers[n] = fn; },
+          register: async () => ({ update: async () => { regUpdates++; } }),
+        },
+      },
+      location: {
+        protocol: 'https:', hostname: 'torre-maluca-two.vercel.app',
+        reload: () => { reloads++; },
+      },
+      localStorage: storages.local,
+      sessionStorage: storages.session,
+      fetch: async () => ({
+        ok: true,
+        headers: { get: h => h === 'etag' ? etagRef.value : null },
+      }),
+      addEventListener: (n, fn) => { handlers[n] = fn; },
+      setTimeout: fn => { timeouts.push(fn); return timeouts.length; },
+      setInterval: fn => { intervals.push(fn); return intervals.length; },
+    };
+    vm.runInNewContext(updCode, sandbox2);
+    return {
+      screens, handlers, docHandlers, swHandlers, timeouts,
+      setOverlay: v => { overlayActive = v; },
+      reloads: () => reloads,
+      regUpdates: () => regUpdates,
+      flushTimeouts: () => { while (timeouts.length) timeouts.shift()(); },
+      maybeReload: () => sandbox2.window.__tmMaybeReload(),
+      toastHtml: () => elFor('toast').innerHTML,
+    };
+  }
+  const mkStorage = () => {
+    const m = new Map();
+    return { getItem: k => m.has(k) ? m.get(k) : null,
+             setItem: (k, v) => m.set(k, String(v)) };
+  };
+  const tick = () => new Promise(r => setTimeout(r, 10));
+
+  // SW novo chega NO MEIO DA PARTIDA: não recarrega; volta ao menu: recarrega 1x
+  {
+    const storages = { local: mkStorage(), session: mkStorage() };
+    const etagRef = { value: '"v1"' };
+    const clock = { now: 1000000 };
+    const page = fakePage({ storages, etagRef, clock });
+    page.handlers.load(); await tick(); // registra + primeira checagem
+    assert.equal(page.regUpdates(), 1, 'registration.update() ao abrir');
+    assert.equal(page.reloads(), 0, 'primeira visita não recarrega');
+    // partida em andamento
+    page.screens['screen-menu'] = false; page.screens['screen-game'] = true;
+    page.swHandlers.controllerchange(); // SW novo assumiu
+    page.flushTimeouts(); await tick();
+    assert.equal(page.reloads(), 0, 'não recarrega no meio da partida');
+    // overlay de fim de partida aberto: ainda espera
+    page.screens['screen-game'] = false; page.screens['screen-menu'] = true;
+    page.setOverlay(true);
+    page.maybeReload(); page.flushTimeouts();
+    assert.equal(page.reloads(), 0, 'não recarrega com overlay aberto');
+    // menu livre: recarrega uma vez, com recadinho
+    page.setOverlay(false);
+    page.maybeReload();
+    assert.match(page.toastHtml(), /Atualizando/);
+    page.flushTimeouts();
+    assert.equal(page.reloads(), 1, 'recarrega ao voltar pro menu');
+    page.swHandlers.controllerchange();
+    page.maybeReload(); page.flushTimeouts();
+    assert.equal(page.reloads(), 1, 'recarrega uma vez só (sem loop)');
+  }
+  // Publicação só do index.html: ETag novo ao voltar pro app dispara;
+  // trava anti-loop segura recarregamento repetido em 30s
+  {
+    const storages = { local: mkStorage(), session: mkStorage() };
+    const etagRef = { value: '"a"' };
+    const clock = { now: 2000000 };
+    const page = fakePage({ storages, etagRef, clock });
+    page.handlers.load(); await tick();
+    assert.equal(page.reloads(), 0);
+    etagRef.value = '"b"'; // publicou versão nova
+    clock.now += 60000;
+    page.docHandlers.visibilitychange(); await tick(); // voltou pro app
+    page.flushTimeouts();
+    assert.equal(page.reloads(), 1, 'ETag novo recarrega no menu');
+    // página recarregada, outra publicação segundos depois: trava segura
+    etagRef.value = '"c"';
+    clock.now += 5000;
+    const page2 = fakePage({ storages, etagRef, clock });
+    page2.handlers.load(); await tick();
+    page2.flushTimeouts();
+    assert.equal(page2.reloads(), 0, 'trava anti-loop: sem recarregar de novo em 30s');
+    clock.now += 31000;
+    page2.maybeReload(); page2.flushTimeouts();
+    assert.equal(page2.reloads(), 1, 'passados 30s, atualização pendente recarrega');
+  }
+  console.log('ok atualização automática (SW novo + ETag, espera menu, uma vez só, anti-loop)');
 
   console.log('\nTODOS OS TESTES PASSARAM');
   process.exit(0);

@@ -567,6 +567,8 @@ const $ = id => document.getElementById(id);
 function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
   $('hud').classList.toggle('on', id === 'screen-game');
+  // Voltou pra uma tela segura com atualização esperando? Recarrega agora.
+  if (window.__tmMaybeReload) window.__tmMaybeReload();
 }
 async function api(path, options = {}) {
   let res;
@@ -847,17 +849,94 @@ addEventListener('appinstalled', () => {
   updateInstallButton();
 });
 updateInstallButton();
-/* Service worker: abre rápido e joga offline; com internet, a página
-   sempre vem da rede (atualização chega na hora). */
-if ('serviceWorker' in navigator
-    && (location.protocol === 'https:' || location.hostname === 'localhost'
-        || location.hostname === '127.0.0.1')) {
-  addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' })
-      .then(reg => reg.update())
-      .catch(() => { /* sem service worker o jogo funciona igual */ });
+/* ===== atualização automática do app =====
+   Service worker: abre rápido e joga offline; com internet, a página
+   sempre vem da rede. Quando sai versão nova, o app se atualiza sozinho,
+   sem precisar ir no site atualizar a página:
+   - checa ao abrir, ao voltar pro app (aba visível) e a cada 5 min:
+     registration.update() (service worker novo) + ETag da página
+     (pega publicação que só mudou o index.html);
+   - versão nova pronta -> recarrega UMA vez, com recadinho;
+   - nunca no meio da partida, nem com overlay/checkout aberto, nem
+     digitando (conta/feedback): espera voltar pro menu. */
+(function autoUpdate() {
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  let updateReady = false, reloading = false, lastCheck = 0;
+  const SAFE_SCREENS = ['screen-menu', 'screen-ranking', 'screen-shop'];
+  const canReloadNow = () =>
+    SAFE_SCREENS.some(id => $(id) && $(id).classList.contains('active'))
+    && !document.querySelector('.overlay.active');
+  function maybeReload() {
+    if (!updateReady || reloading || !canReloadNow()) return;
+    // Trava anti-loop: no máximo um recarregamento de atualização a
+    // cada 30s nesta sessão (a versão nova já entra na primeira).
+    try {
+      const last = Number(sessionStorage.getItem('tm_reloaded_at') || 0);
+      if (Date.now() - last < 30000) return;
+      sessionStorage.setItem('tm_reloaded_at', String(Date.now()));
+    } catch { /* sem sessionStorage: recarrega mesmo assim, uma vez */ }
+    reloading = true;
+    const el = $('toast');
+    if (el) {
+      el.innerHTML = '🔄 Atualizando...<small>versão nova do jogo!</small>';
+      el.classList.add('on');
+    }
+    setTimeout(() => location.reload(), 700);
+  }
+  window.__tmMaybeReload = maybeReload;
+  const markReady = () => { updateReady = true; maybeReload(); };
+  // Se a atualização chegou durante a partida, recarrega ao voltar
+  // pro menu (show() chama __tmMaybeReload); este relógio cobre o
+  // fechamento de overlay sem troca de tela.
+  setInterval(maybeReload, 15000);
+
+  let registration = null;
+  async function checkForUpdate(force) {
+    const now = Date.now();
+    if (!force && now - lastCheck < 30000) return;
+    lastCheck = now;
+    if (registration) { try { await registration.update(); } catch {} }
+    try {
+      // HEAD direto na rede (o service worker não intercepta HEAD):
+      // ETag muda a cada publicação do index.html.
+      const res = await fetch('/', { method: 'HEAD', cache: 'no-store' });
+      if (!res.ok) return;
+      const tag = res.headers.get('etag')
+        || ((res.headers.get('last-modified') || '') + ':' +
+            (res.headers.get('content-length') || ''));
+      if (!tag || tag === ':') return;
+      const seen = localStorage.getItem('tm_page_tag');
+      if (seen && seen !== tag) {
+        localStorage.setItem('tm_page_tag', tag);
+        markReady();
+      } else if (!seen) {
+        localStorage.setItem('tm_page_tag', tag);
+      }
+    } catch { /* offline: tenta na próxima volta ao app */ }
+  }
+
+  if ('serviceWorker' in navigator
+      && (location.protocol === 'https:' || location.hostname === 'localhost'
+          || location.hostname === '127.0.0.1')) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // Service worker novo assumiu = versão nova. Na primeira
+      // instalação (sem controle anterior) não recarrega.
+      if (hadController) markReady();
+    });
+    addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' })
+        .then(reg => { registration = reg; checkForUpdate(true); })
+        .catch(() => { /* sem service worker o jogo funciona igual */ });
+    });
+  } else {
+    addEventListener('load', () => checkForUpdate(true));
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkForUpdate(false);
   });
-}
+  setInterval(() => { if (!document.hidden) checkForUpdate(false); }, 5 * 60 * 1000);
+})();
 
 $('btn-ranking').onclick = async () => {
   show('screen-ranking');
@@ -2025,6 +2104,69 @@ function drawAmbient(ctx, W, H, phase, t) {
     }
   }
 }
+/* clima do perigo: chuva que engrossa com a altura, no tema da fase
+   (neve no gelo, areia no deserto, corrente no mar, estrelas no
+   espaço, cinzas no vulcão...), tempestade com relâmpago no alto */
+function drawWeather(ctx) {
+  if (!run || run.rain <= 0) return;
+  const rain = run.rain, storm = run.storm, kind = run.weatherKind;
+  const slant = (run.wind || 0) * 14 + storm * 10;
+  if (storm > 0) { // céu fecha na tempestade
+    ctx.fillStyle = `rgba(18,22,52,${storm * .2})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+  let n = Math.round(rain * 150);
+  if (reducedMotion) n = Math.ceil(n / 3);
+  const speed = 520 + rain * 420;
+  for (let i = 0; i < n; i++) {
+    const seed = i * 83.7;
+    const x = ((seed + run.t * slant * 3) % (W + 80) + W + 80) % (W + 80) - 40;
+    const y = (seed * 2.9 + run.t * speed * (0.75 + (i % 5) * .12)) % (H + 30) - 15;
+    if (kind === 'neve') {
+      ctx.fillStyle = `rgba(255,255,255,${.55 + rain * .4})`;
+      ctx.beginPath(); ctx.arc(x + Math.sin(run.t * 3 + i) * 6, y, 2 + (i % 3), 0, 7); ctx.fill();
+    } else if (kind === 'areia') {
+      ctx.strokeStyle = `rgba(232,196,130,${.35 + rain * .45})`; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 16 + slant, y + 3); ctx.stroke();
+    } else if (kind === 'corrente') {
+      ctx.strokeStyle = `rgba(190,245,255,${.3 + rain * .45})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, H - y, 2.6 + (i % 3) * 1.4, 0, 7); ctx.stroke();
+    } else if (kind === 'estrelas') {
+      ctx.strokeStyle = `rgba(200,225,255,${.35 + rain * .5})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 4 - slant, y + 20); ctx.stroke();
+    } else if (kind === 'cinzas') {
+      ctx.fillStyle = i % 4 === 0 ? `rgba(255,${110 + (i % 3) * 40},30,${.5 + rain * .4})`
+        : `rgba(70,58,66,${.4 + rain * .4})`;
+      ctx.beginPath(); ctx.arc(x, y, 2 + (i % 3) * .8, 0, 7); ctx.fill();
+    } else if (kind === 'confeitos') {
+      const cols = ['#ff7ac0','#ffd94d','#12c2a0','#7b5cff','#ffffff'];
+      ctx.save(); ctx.translate(x, y); ctx.rotate(run.t * 4 + i);
+      ctx.fillStyle = cols[i % cols.length];
+      ctx.fillRect(-5, -1.6, 10, 3.2); ctx.restore();
+    } else if (kind === 'cristais') {
+      ctx.fillStyle = `rgba(190,225,255,${.45 + rain * .45})`;
+      ctx.beginPath(); ctx.moveTo(x, y - 6); ctx.lineTo(x + 3.4, y);
+      ctx.lineTo(x, y + 6); ctx.lineTo(x - 3.4, y); ctx.fill();
+    } else { // chuva
+      ctx.strokeStyle = `rgba(190,220,255,${.3 + rain * .5})`;
+      ctx.lineWidth = 1.6 + rain * 1.2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.lineTo(x - slant * .55, y + 15 + rain * 14); ctx.stroke();
+    }
+  }
+  if (run.lightningFlash > 0) { // clarão + raio da tempestade
+    const a = run.lightningFlash / .14;
+    ctx.fillStyle = `rgba(240,246,255,${a * .34})`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = `rgba(255,244,170,${a})`;
+    ctx.lineWidth = 3.4; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    let lx = run.lightningX, ly = 0;
+    ctx.moveTo(lx, ly);
+    while (ly < H * .52) { lx += (Math.random() - .5) * 44; ly += 34 + Math.random() * 30; ctx.lineTo(lx, ly); }
+    ctx.stroke();
+  }
+}
 /* carinha do bloco */
 function drawFace(ctx, x, y, w, h, expr, t, look) {
   if (w < 34) return;
@@ -2650,59 +2792,62 @@ const sfx = {
   cut: () => beep(300, .16, 'sawtooth', .06, 0, 140),
   coin: () => { beep(1180, .1, 'square', .07); beep(1560, .16, 'square', .07, .07); },
   hit: () => beep(200, .2, 'sawtooth', .12, 0, 90),
+  thunder: () => { beep(64, .8, 'sawtooth', .1, 0, 36); beep(48, 1.1, 'triangle', .12, .08, 30); },
   win: () => [523, 659, 784, 1046].forEach((f, i) => beep(f, .24, 'triangle', .18, i * .12)),
   lose: () => [392, 330, 262, 196].forEach((f, i) => beep(f, .26, 'triangle', .16, i * .14)),
 };
-/* ===== trilha sonora por fase (WebAudio, sem arquivos) =====
-   Cada fase tem andamento, escala, timbres, melodia e percussão
-   combinando com o tema. Volume de fundo, abaixo dos efeitos. */
+/* ===== trilha sonora de AÇÃO por fase (WebAudio, sem arquivos) =====
+   Adrenalina em todas: andamento rápido, bateria marcada, baixo
+   pulsante e riff denso, mantendo escala/timbres do tema (gelo frio,
+   espaço flutuante...). Volume de fundo, abaixo dos efeitos, e o
+   andamento acelera um pouco conforme a torre sobe (perigo). */
 const MUSIC_SCALES = {
   maior:[0,2,4,5,7,9,11], maiorPent:[0,2,4,7,9], menor:[0,2,3,5,7,8,10],
   menorPent:[0,3,5,7,10], dorio:[0,2,3,5,7,9,10], lidio:[0,2,4,6,7,9,11],
   frigioDom:[0,1,4,5,7,8,10], tonsInteiros:[0,2,4,6,8,10],
   hirajoshi:[0,2,3,7,8], blues:[0,3,5,6,7,10],
 };
-/* melodias: graus da escala por colcheia (-1 = pausa), 16 passos */
+/* melodias de ação: riffs densos, quase sem pausa (-1 = respiro curto) */
 const MUSIC_PATTERNS = [
-  [0,-1,2,-1,4,-1,2,-1, 5,-1,4,-1,2,-1,1,-1],
-  [4,-1,-1,2,-1,0,-1,-1, 2,-1,-1,4,-1,-1,-1,-1],
-  [0,2,4,-1,7,-1,4,2, 0,2,4,-1,5,4,2,-1],
-  [7,-1,-1,-1,5,-1,-1,-1, 4,-1,-1,-1,2,-1,-1,-1],
-  [0,-1,0,3,-1,0,-1,5, 3,-1,0,-1,2,-1,-1,-1],
-  [2,2,-1,4,-1,5,4,-1, 2,2,-1,1,-1,0,-1,-1],
-  [0,-1,-1,4,-1,-1,3,-1, 0,-1,-1,2,-1,-1,-1,-1],
-  [5,-1,4,-1,2,-1,4,-1, 7,-1,5,-1,4,-1,2,-1],
-  [0,4,-1,7,-1,4,-1,9, 7,-1,4,-1,5,-1,-1,-1],
-  [4,-1,5,-1,7,-1,5,4, 2,-1,4,-1,0,-1,-1,-1],
+  [0,0,2,4, 4,2,0,2, 5,5,4,2, 4,2,1,2],
+  [4,4,2,0, 2,4,5,4, 7,5,4,2, 4,2,0,2],
+  [0,2,4,7, 7,4,5,4, 0,2,4,7, 9,7,5,4],
+  [7,5,4,5, 7,9,7,5, 4,5,7,5, 4,2,4,-1],
+  [0,0,3,0, 5,3,0,3, 6,5,3,0, 3,5,6,5],
+  [2,2,4,5, 4,2,1,2, 2,2,4,7, 5,4,2,1],
+  [0,4,3,4, 0,5,4,3, 0,4,3,4, 7,5,4,3],
+  [5,4,2,4, 7,5,4,2, 5,4,2,4, 9,7,5,4],
+  [0,4,7,9, 7,4,5,7, 0,4,7,9, 12,9,7,4],
+  [4,5,7,5, 4,2,4,5, 7,9,7,5, 4,5,4,2],
 ];
 /* [estilo, bpm, raiz MIDI, escala, timbre melodia, timbre baixo,
     padrão, percussão, swing, brilho do filtro] — uma por fase */
 const PHASE_MUSIC = [
-  ['martelada animada da obra',    132, 48, 'maiorPent',    'square',   'triangle', 0, 'martelo', 0,    2600],
-  ['violãozinho de praia',         104, 50, 'maiorPent',    'triangle', 'sine',     1, 'chocalho', .12, 3200],
-  ['flauta da floresta',            96, 52, 'lidio',        'sine',     'triangle', 2, 'madeira', 0,    2400],
-  ['sinos frios do polo',           84, 53, 'maiorPent',    'sine',     'sine',     3, 'sinos',   0,    4200],
-  ['tambor tenso do vulcão',       112, 43, 'frigioDom',    'sawtooth', 'triangle', 4, 'taiko',   0,    1500],
-  ['synth neon da cidade',         122, 47, 'menorPent',    'square',   'sawtooth', 5, 'eletronico', .06, 3400],
-  ['oud do deserto dourado',       100, 50, 'frigioDom',    'triangle', 'sine',     6, 'djembe',  .08, 2200],
-  ['bolhas do fundo do mar',        90, 48, 'lidio',        'sine',     'sine',     7, 'bolhas',  .1,  1800],
-  ['caixinha de música doce',      116, 55, 'maior',        'sine',     'triangle', 8, 'sinos',   0,    4600],
-  ['valsa leve dos balões',         92, 53, 'maior',        'triangle', 'sine',     9, 'chocalho', .18, 3000],
-  ['folk do bosque de outono',     102, 50, 'dorio',        'triangle', 'triangle', 1, 'madeira', .1,  2100],
-  ['pad gelado da aurora',          76, 52, 'tonsInteiros', 'sine',     'sine',     3, 'sinos',   0,    3800],
-  ['sanfona pirata',               126, 48, 'dorio',        'square',   'triangle', 0, 'martelo', .14, 2400],
-  ['cristais da mina',              88, 54, 'tonsInteiros', 'sine',     'sine',     8, 'cristal', 0,    5000],
-  ['piano da tempestade',          108, 45, 'menor',        'triangle', 'triangle', 4, 'trovao',  0,    1700],
-  ['koto do jardim sakura',         94, 52, 'hirajoshi',    'triangle', 'sine',     2, 'madeira', .06, 2800],
-  ['tambores da savana',           114, 46, 'menorPent',    'triangle', 'triangle', 6, 'djembe',  .1,  2000],
-  ['eco da cidade submersa',        86, 47, 'dorio',        'sine',     'sine',     7, 'bolhas',  .12, 1600],
-  ['robô da fábrica',              128, 48, 'menorPent',    'square',   'square',   5, 'eletronico', 0, 3000],
-  ['sinos do vento da montanha',    82, 53, 'maiorPent',    'sine',     'sine',     3, 'sinos',   0,    4400],
-  ['lava grave e pesada',          104, 41, 'frigioDom',    'sawtooth', 'sawtooth', 4, 'taiko',   0,    1200],
-  ['synth flutuante da estação',    98, 50, 'lidio',        'sine',     'triangle', 9, 'espaco',  .08, 3600],
-  ['lua neon preguiçosa',           84, 48, 'menorPent',    'triangle', 'sine',     1, 'eletronico', .16, 2600],
-  ['galáxia roxa viajante',        110, 49, 'tonsInteiros', 'sawtooth', 'sine',     8, 'espaco',  .1,  3200],
-  ['caos final acelerado',         138, 45, 'blues',        'square',   'sawtooth', 0, 'caos',    .05, 2800],
+  ['martelada animada da obra',    152, 48, 'maiorPent',    'square',   'triangle', 0, 'martelo', 0,    2600],
+  ['violãozinho de praia',         138, 50, 'maiorPent',    'triangle', 'sine',     1, 'chocalho', .12, 3200],
+  ['flauta da floresta',            134, 52, 'lidio',        'sine',     'triangle', 2, 'madeira', 0,    2400],
+  ['sinos frios do polo',           128, 53, 'maiorPent',    'sine',     'sine',     3, 'sinos',   0,    4200],
+  ['tambor tenso do vulcão',       150, 43, 'frigioDom',    'sawtooth', 'triangle', 4, 'taiko',   0,    1500],
+  ['synth neon da cidade',         156, 47, 'menorPent',    'square',   'sawtooth', 5, 'eletronico', .06, 3400],
+  ['oud do deserto dourado',       140, 50, 'frigioDom',    'triangle', 'sine',     6, 'djembe',  .08, 2200],
+  ['bolhas do fundo do mar',        132, 48, 'lidio',        'sine',     'sine',     7, 'bolhas',  .1,  1800],
+  ['caixinha de música doce',      148, 55, 'maior',        'sine',     'triangle', 8, 'sinos',   0,    4600],
+  ['valsa leve dos balões',         136, 53, 'maior',        'triangle', 'sine',     9, 'chocalho', .18, 3000],
+  ['folk do bosque de outono',     138, 50, 'dorio',        'triangle', 'triangle', 1, 'madeira', .1,  2100],
+  ['pad gelado da aurora',          126, 52, 'tonsInteiros', 'sine',     'sine',     3, 'sinos',   0,    3800],
+  ['sanfona pirata',               154, 48, 'dorio',        'square',   'triangle', 0, 'martelo', .14, 2400],
+  ['cristais da mina',              134, 54, 'tonsInteiros', 'sine',     'sine',     8, 'cristal', 0,    5000],
+  ['piano da tempestade',          146, 45, 'menor',        'triangle', 'triangle', 4, 'trovao',  0,    1700],
+  ['koto do jardim sakura',         132, 52, 'hirajoshi',    'triangle', 'sine',     2, 'madeira', .06, 2800],
+  ['tambores da savana',           150, 46, 'menorPent',    'triangle', 'triangle', 6, 'djembe',  .1,  2000],
+  ['eco da cidade submersa',        130, 47, 'dorio',        'sine',     'sine',     7, 'bolhas',  .12, 1600],
+  ['robô da fábrica',              160, 48, 'menorPent',    'square',   'square',   5, 'eletronico', 0, 3000],
+  ['sinos do vento da montanha',    128, 53, 'maiorPent',    'sine',     'sine',     3, 'sinos',   0,    4400],
+  ['lava grave e pesada',          148, 41, 'frigioDom',    'sawtooth', 'sawtooth', 4, 'taiko',   0,    1200],
+  ['synth flutuante da estação',    142, 50, 'lidio',        'sine',     'triangle', 9, 'espaco',  .08, 3600],
+  ['lua neon preguiçosa',           134, 48, 'menorPent',    'triangle', 'sine',     1, 'eletronico', .16, 2600],
+  ['galáxia roxa viajante',        150, 49, 'tonsInteiros', 'sawtooth', 'sine',     8, 'espaco',  .1,  3200],
+  ['caos final acelerado',         168, 45, 'blues',        'square',   'sawtooth', 0, 'caos',    .05, 2800],
 ].map(([style, bpm, root, scale, lead, bass, pattern, perc, swing, cutoff]) =>
   ({ style, bpm, root, scale, lead, bass, pattern, perc, swing, cutoff }));
 const MUSIC_PROGS = [[0,3,4,3],[0,5,3,4],[0,4,5,3],[0,2,5,4]];
@@ -2750,6 +2895,12 @@ function musicPerc(kind, step, t0, dest) {
     gain.gain.exponentialRampToValueAtTime(.001, t0 + .14);
     osc.connect(gain).connect(dest); osc.start(t0); osc.stop(t0 + .16);
   };
+  // bateria de ação em todas as fases: bumbo no tempo, caixa no 2 e 4,
+  // chimbal no contratempo (mais leve nos temas frios/flutuantes)
+  const soft = ['sinos','cristal','bolhas','espaco'].includes(kind);
+  if (beat % 2 === 0) kick(soft ? .03 : .045, 128);
+  if (beat === 2 || beat === 6) musicNoise(t0, .07, soft ? .01 : .017, 'bandpass', 1750, dest);
+  if (beat % 2 === 1) musicNoise(t0, .035, .0075, 'highpass', 8200, dest);
   switch (kind) {
     case 'martelo': // batida de obra: bumbo + martelada metálica
       if (beat === 0 || beat === 4) kick();
@@ -2799,9 +2950,10 @@ function musicPerc(kind, step, t0, dest) {
       break;
   }
 }
+let musicIntensity = 0; // 0..1: sobe com a altura da torre (perigo)
 function scheduleMusicStep(m, step, t0) {
   const st = m.style, scale = MUSIC_SCALES[st.scale];
-  const stepDur = 60 / st.bpm / 2;
+  const stepDur = 60 / (m.bpmEff || st.bpm) / 2;
   const bar = Math.floor(step / 8) % 4;
   const chordDeg = MUSIC_PROGS[st.pattern % MUSIC_PROGS.length][bar];
   const degMidi = (deg, octave) => st.root + scale[((deg % scale.length) + scale.length) % scale.length]
@@ -2812,15 +2964,14 @@ function scheduleMusicStep(m, step, t0) {
       musicNote(midiFreq(degMidi(chordDeg + d, 12)), t0, stepDur * 8, 'sine', .014, m.dest);
     }
   }
-  // baixo marcando o ritmo
-  if (step % 2 === 0 || (st.swing && step % 8 === 7)) {
-    musicNote(midiFreq(degMidi(chordDeg, 0)), t0, stepDur * 1.8, st.bass, .04, m.dest);
-  }
+  // baixo pulsante em toda colcheia: raiz no tempo, quinta no contratempo
+  musicNote(midiFreq(degMidi(chordDeg + (step % 2 ? 4 : 0), 0)), t0,
+    stepDur * .95, st.bass, step % 2 ? .027 : .04, m.dest);
   // melodia do tema (segunda volta varia um grau pra não enjoar)
   let deg = MUSIC_PATTERNS[st.pattern][step % 16];
   if (deg >= 0 && step >= 16 && step % 4 === 2) deg += 1;
   if (deg >= 0) {
-    musicNote(midiFreq(degMidi(deg, 24)), t0, stepDur * 1.9, st.lead, .032, m.dest);
+    musicNote(midiFreq(degMidi(deg, 24)), t0, stepDur * 1.15, st.lead, .038, m.dest);
     if (st.perc === 'sinos' || st.perc === 'cristal') {
       musicNote(midiFreq(degMidi(deg, 36)), t0, stepDur * 2.6, 'sine', .01, m.dest);
     }
@@ -2844,7 +2995,8 @@ function startMusic(phaseN) {
     const m = { phaseN, style, dest: filter, master, step: 0,
       nextTime: audioCtx.currentTime + .06, timer: null };
     const tick = () => {
-      const stepDur = 60 / style.bpm / 2;
+      m.bpmEff = style.bpm * (1 + musicIntensity * .14); // acelera com o perigo
+      const stepDur = 60 / m.bpmEff / 2;
       while (m.nextTime < audioCtx.currentTime + .28) {
         const swingDelay = m.step % 2 === 1 ? stepDur * style.swing : 0;
         scheduleMusicStep(m, m.step % 32, m.nextTime + swingDelay);
@@ -2858,7 +3010,7 @@ function startMusic(phaseN) {
   } catch { music = null; /* sem áudio, sem problema */ }
 }
 function stopMusic(clearWanted = true) {
-  if (clearWanted) musicWanted = 0;
+  if (clearWanted) { musicWanted = 0; musicIntensity = 0; }
   if (!music) return;
   const m = music; music = null;
   clearInterval(m.timer);
@@ -2891,6 +3043,39 @@ function resizeCanvas() {
 addEventListener('resize', resizeCanvas); resizeCanvas();
 let run = null, raf = null, loopOn = false, idleT = 0;
 let lastExpr = '';
+/* ===== perigo crescente com a altura =====
+   Gradual por andar (smoothstep, sem salto): vento cada vez mais
+   forte, chuva que aparece e engrossa, tempestade nos andares
+   altos, obstáculos mais frequentes e guindaste mais rápido.
+   Na fase 1 (meta 20) o perigo na meta é moderado, sem tempestade;
+   o aperto de verdade vem depois da meta / no infinito e nas
+   fases altas, onde começa mais cedo. */
+const clamp01 = v => Math.max(0, Math.min(1, v));
+function dangerFor(floors, phase) {
+  const n = phase && phase.n ? phase.n : 1;
+  // altura absoluta manda (chuva ~20 andares, tempestade ~32+ na fase 1);
+  // fase alta começa e fecha o cerco mais cedo
+  const start = Math.max(7, 12.5 - n * .18);
+  const full = Math.max(33, 42 - n * .3);
+  const t = clamp01((floors - start) / (full - start));
+  return t * t * (3 - 2 * t);
+}
+function weatherFor(danger, decor) {
+  const rain = clamp01((danger - .1) / .9);
+  const storm = clamp01((danger - .66) / .34);
+  const kind = decor === 'gelo' ? 'neve'
+    : decor === 'deserto' ? 'areia'
+    : decor === 'mar' ? 'corrente'
+    : ['espaco','lua'].includes(decor) ? 'estrelas'
+    : ['vulcao','caos'].includes(decor) ? 'cinzas'
+    : decor === 'doce' ? 'confeitos'
+    : decor === 'cristal' ? 'cristais'
+    : 'chuva';
+  return { rain, storm, kind };
+}
+const windFactorFor = danger => 1 + danger * 1.15;
+const swingFactorFor = danger => 1 + danger * .38;
+const obstacleIntervalFor = (base, danger) => Math.max(2.1, base * (1 - danger * .55));
 
 function pickMaterial(phaseN, floors) {
   if (floors >= 5 && Math.random() < 0.055 && (!run || floors - run.lastBonus >= 8)) return 'bonus';
@@ -2928,6 +3113,8 @@ function startRun(phaseN, endless) {
     perfects: 0, combo: 0, coins: 0, score: 0, over: false, won: false,
     revives: 0, freeReviveUsed: false, lastBonus: -99, obstacleTimer: 4,
     windDir: 1, toast: '', toastUntil: 0, active: {},
+    danger: 0, rain: 0, storm: 0, weatherKind: 'chuva',
+    lightningIn: 3, lightningFlash: 0, lightningX: 0,
     cameraY: H * 0.01, shake: 0,
   };
   // Power-ups da mochila valem pra partida (consumidos ao começar, como no original).
@@ -2996,10 +3183,11 @@ function toast(msg, sub = '') {
 function swingX() {
   const p = PERSONALITIES[run.current.expr] || {};
   const speed = run.diff.speed * run.phase.speed * (p.speed || 1) *
+    swingFactorFor(run.danger || 0) *
     (run.active.slow ? 0.72 : 1) * (run.current.material === 'ice' ? 1.36 : 1);
   let a = Math.sin(run.t * speed * 1.6);
   if (p.feint) a += Math.sin(run.t * speed * 4.8) * 0.18;      // malandro finta
-  const amp = (W/2 - 30) * (run.current.material === 'ice' ? 1.1 : 1);
+  const amp = (W/2 - 30) * (1 + (run.danger || 0) * .05) * (run.current.material === 'ice' ? 1.1 : 1);
   let x = W/2 + a * amp;
   if (p.jitter || run.current.material === 'ice') x += (Math.random() - .5) * 7;
   if (run.current.material === 'jelly') x += Math.sin(run.t * 7) * 6;
@@ -3008,30 +3196,52 @@ function swingX() {
 function step(dt) {
   run.t += dt;
   const floors = run.tower.length - 1;
-  // vento
+  // perigo/clima pela altura: chuva -> tempestade conforme sobe
+  run.danger = dangerFor(floors, run.phase);
+  const weather = weatherFor(run.danger, run.phase.decor);
+  run.rain = weather.rain; run.storm = weather.storm; run.weatherKind = weather.kind;
+  musicIntensity = run.danger;
+  if (run.storm > 0 && !run.over) {
+    run.lightningIn -= dt;
+    if (run.lightningIn <= 0) {
+      run.lightningIn = (2.4 + Math.random() * 3.6) / run.storm;
+      run.lightningFlash = .14;
+      run.lightningX = 40 + Math.random() * (W - 80);
+      if (!reducedMotion) shakeAmt = Math.max(shakeAmt, 2 + run.storm * 3);
+      sfx.thunder();
+      if (navigator.vibrate) navigator.vibrate(35);
+    }
+  }
+  run.lightningFlash = Math.max(0, run.lightningFlash - dt);
+  // vento: base da fase/dificuldade x perigo, com rajadas nos andares altos
   const windOn = !run.active.calm && floors >= run.phase.windFrom + run.diff.windDelay;
-  run.wind = windOn ? run.phase.wind * run.diff.wind * run.windDir : 0;
-  if (Math.random() < dt * 0.08) run.windDir *= -1;
+  const gust = 1 + run.danger * .4 * Math.sin(run.t * 1.7);
+  run.wind = windOn ? run.phase.wind * run.diff.wind *
+    windFactorFor(run.danger) * gust * run.windDir : 0;
+  if (Math.random() < dt * (0.08 + run.danger * .3)) run.windDir *= -1;
   // obstáculos
   run.obstacleTimer -= dt;
   if (run.obstacleTimer <= 0 && floors >= 3) {
-    run.obstacleTimer = Math.max(4.2, 14 - 0.42 * (run.phase.n - 1)) * (0.7 + Math.random() * 0.6);
+    run.obstacleTimer = obstacleIntervalFor(
+      Math.max(4.2, 14 - 0.42 * (run.phase.n - 1)), run.danger) * (0.7 + Math.random() * 0.6);
     const fromLeft = Math.random() < 0.5;
-    const falling = run.phase.n >= 15 && Math.random() < 0.3;
+    const falling = (run.phase.n >= 15 || run.danger > .55) &&
+      Math.random() < 0.18 + run.danger * .35;
     const flyers = ['bird','gull','bee','bat','drone','ufo','jellyfish'];
     const hazards = ['meteor','rock','ice','coconut'];
     if (falling) {
       run.obstacles.push({
         type: hazards[Math.floor(Math.random() * hazards.length)],
         x: 50 + Math.random() * (W - 100), y: -30,
-        vx: (Math.random() - .5) * 70, vy: 215 + run.phase.n * 5,
+        vx: (Math.random() - .5) * 70 + run.wind * 22,
+        vy: (215 + run.phase.n * 5) * (1 + run.danger * .35),
         rot: 0, seed: Math.random() * 9, hit: false, hazard: true,
       });
     } else {
       run.obstacles.push({
         type: flyers[Math.floor(Math.random() * flyers.length)],
         x: fromLeft ? -40 : W + 40, y: hangingY() + BH / 2 + (Math.random() * 110 - 55),
-        vx: (fromLeft ? 1 : -1) * (130 + run.phase.n * 6), vy: 0,
+        vx: (fromLeft ? 1 : -1) * (130 + run.phase.n * 6) * (1 + run.danger * .45), vy: 0,
         rot: 0, seed: Math.random() * 9, hit: false,
       });
     }
@@ -3225,6 +3435,7 @@ function gameOver() {
 }
 function finishRun(won, stars, bonus) {
   run.over = true;
+  run.lightningFlash = 0;
   stopMusic();
   const floors = run.tower.length - 1;
   const near = !won && !run.endless && run.phase.floors - floors <= 4;
@@ -3328,7 +3539,7 @@ async function playPhase(phaseN, endless) {
 }
 $('btn-play').onclick = () => playPhase(selectedPhase);
 $('btn-quit').onclick = () => {
-  stopMusic();
+  stopMusic(); musicIntensity = 0;
   run = null; particles = []; floaters = [];
   $('toast').classList.remove('on');
   renderMenu(); show('screen-menu');
@@ -3370,7 +3581,7 @@ function draw() {
   drawAmbient(ctx, W, H, phase, run.t);
   drawGround(ctx, W, H, phase, run.t, run.cameraY, H * TOP_AT + BH + run.cameraY);
   // torre (balança mais conforme sobe)
-  const swayAmp = Math.min(4.5, floors * .16);
+  const swayAmp = Math.min(7.5, floors * .16 + (run.danger || 0) * 3.2);
   run.tower.forEach((b, i) => {
     const y = H * TOP_AT - i * BH + run.cameraY;
     if (y > H + 10 || y < -BH - 10) return;
@@ -3423,6 +3634,7 @@ function draw() {
     }
   }
   for (const o of run.obstacles) drawObstacle(ctx, o, run.t);
+  drawWeather(ctx);
   drawParticles(ctx);
   ctx.restore();
   // HUD DOM: combo, vento, hint
@@ -3433,7 +3645,8 @@ function draw() {
   } else comboEl.classList.remove('on');
   const windEl = $('wind-pill');
   if (run.wind && !run.over) {
-    windEl.textContent = run.wind > 0 ? 'vento →→' : '←← vento';
+    const arrows = run.storm > 0 ? '⛈ TEMPESTADE' : run.danger > .45 ? 'vento forte' : 'vento';
+    windEl.textContent = run.wind > 0 ? `${arrows} →→→` : `←←← ${arrows}`;
     windEl.style.display = 'block';
   } else windEl.style.display = 'none';
   $('hint').style.display = floors < 3 && !run.over ? 'block' : 'none';

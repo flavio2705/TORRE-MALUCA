@@ -2,18 +2,22 @@
 /* Torre Maluca — service worker do PWA.
  *
  * Estratégia:
- * - Página do jogo (navegação / index.html): REDE PRIMEIRO. Com internet,
- *   sempre pega a versão nova (e atualiza o cache); sem internet, abre a
- *   última versão guardada — dá pra jogar offline.
+ * - Página do jogo (navegação / index.html): REDE PRIMEIRO, sem cache HTTP
+ *   (no-store). Com internet, sempre pega a versão nova (e atualiza o
+ *   cache); sem internet, abre a última versão guardada — joga offline.
  * - Arquivos do app (manifesto, ícones, fontes): cache primeiro com
  *   atualização em segundo plano (stale-while-revalidate) — abre rápido.
  * - /api/* (conta, loja, pagamento, feedback): NUNCA cacheia, sempre rede.
  *   Sem internet a chamada falha e o jogo mostra o recado de offline.
  *
- * Ao mudar os arquivos guardados, suba a versão do cache (v1 -> v2...)
- * para limpar o cache antigo na ativação.
+ * Atualização automática: o install usa skipWaiting e o activate limpa
+ * caches antigos e assume as páginas (clients.claim); a página escuta a
+ * troca de controle e recarrega sozinha (sem interromper partida).
+ * A cada publicação, suba a versão do cache (v2 -> v3...) para o app
+ * instalado detectar a versão nova mesmo se só o index.html mudar —
+ * e a página também confere o ETag da página ao abrir/voltar ao app.
  */
-const CACHE = 'torre-maluca-v1';
+const CACHE = 'torre-maluca-v2';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -27,7 +31,10 @@ const PRECACHE = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(cache => cache.addAll(PRECACHE))
+      // cache:'reload' ignora o cache HTTP: precache sempre com a
+      // versão recém-publicada, nunca com arquivo velho.
+      .then(cache => cache.addAll(
+        PRECACHE.map(u => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -50,7 +57,8 @@ function isPageRequest(url, request) {
 async function networkFirst(request) {
   const cache = await caches.open(CACHE);
   try {
-    const fresh = await fetch(request);
+    // no-store: a página nova nunca fica presa em cache HTTP velho.
+    const fresh = await fetch(request.url, { cache: 'no-store' });
     if (fresh && fresh.ok) cache.put(request, fresh.clone());
     return fresh;
   } catch (err) {
@@ -84,7 +92,7 @@ async function staleWhileRevalidate(request, event) {
 
 self.addEventListener('fetch', event => {
   const { request } = event;
-  if (request.method !== 'GET') return; // POST etc.: rede direta
+  if (request.method !== 'GET') return; // POST/HEAD etc.: rede direta
 
   const url = new URL(request.url);
 
@@ -100,9 +108,9 @@ self.addEventListener('fetch', event => {
   }
 
   // Manifesto/ícones do app e fontes do Google: cache + atualiza atrás.
+  // (sw.js fora: quem busca o service worker é o navegador, sempre fresco.)
   const isAppFile = url.origin === self.location.origin
     && (url.pathname === '/manifest.webmanifest'
-      || url.pathname === '/sw.js'
       || url.pathname.endsWith('.png'));
   const isFont = url.hostname === 'fonts.googleapis.com'
     || url.hostname === 'fonts.gstatic.com';
