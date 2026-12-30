@@ -3,6 +3,8 @@
 process.env.PORT = '3199';
 delete process.env.MP_ACCESS_TOKEN;
 delete process.env.DATABASE_URL;
+delete process.env.POSTGRES_URL;
+delete process.env.OWNER_KEY;
 const fs = require('fs');
 const path = require('path');
 const dataFile = path.join(__dirname, 'data.json');
@@ -219,6 +221,74 @@ const { PRODUCTS } = require('./catalog');
   const chest2 = await j('/api/chest', { method: 'POST', headers: auth, body: '{}' });
   assert.equal(chest2.status, 409);
   console.log('ok baú grátis 1x/dia');
+
+  // ---- feedback dos jogadores ----
+  // sem OWNER_KEY na hospedagem: leitura desligada e dito claramente
+  let fbList = await j('/api/feedback');
+  assert.equal(fbList.status, 503);
+  process.env.OWNER_KEY = 'chave-teste-do-dono';
+
+  // vazio, estrela inválida e texto gigante não entram
+  let fb = await j('/api/feedback', { method: 'POST', body: '{}' });
+  assert.equal(fb.status, 400);
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ rating: 9, message: 'oi' }) });
+  assert.equal(fb.status, 400);
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ message: 'x'.repeat(1001) }) });
+  assert.equal(fb.status, 400);
+  console.log('ok feedback vazio/inválido/gigante recusado');
+
+  // logado: estrela + texto, vai com o apelido
+  fb = await j('/api/feedback', { method: 'POST', headers: auth,
+    body: JSON.stringify({ rating: 5, message: 'Jogo viciante! Quero mais fases.', phase: 3 }) });
+  assert.equal(fb.status, 201, JSON.stringify(fb.body));
+  // anônimo: só texto
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ message: 'O gelo tá difícil demais kkk' }) });
+  assert.equal(fb.status, 201, JSON.stringify(fb.body));
+  // anônimo: só estrela
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ rating: 4 }) });
+  assert.equal(fb.status, 201, JSON.stringify(fb.body));
+  console.log('ok feedback enviado (logado, anônimo só texto, anônimo só estrela)');
+
+  // leitura: sem chave e com chave errada recusa; com a certa lista
+  fbList = await j('/api/feedback');
+  assert.equal(fbList.status, 401);
+  fbList = await j('/api/feedback?key=chave-errada');
+  assert.equal(fbList.status, 401);
+  fbList = await j('/api/feedback?key=chave-teste-do-dono');
+  assert.equal(fbList.status, 200, JSON.stringify(fbList.body));
+  assert.equal(fbList.body.count, 3);
+  assert.equal(fbList.body.averageRating, 4.5);
+  assert.equal(fbList.body.feedback[0].rating, 4); // mais recente primeiro
+  const loggedFb = fbList.body.feedback.find(f => f.nickname === 'TesteTorre');
+  assert.ok(loggedFb);
+  assert.equal(loggedFb.rating, 5);
+  assert.equal(loggedFb.phase, 3);
+  assert.match(loggedFb.message, /viciante/);
+  assert.equal(fbList.body.feedback.filter(f => f.nickname === 'Anônimo').length, 2);
+  assert.ok(!JSON.stringify(fbList.body).includes('ipHash'));
+  assert.ok(!JSON.stringify(fbList.body).includes('ip_hash'));
+  // cabeçalho x-owner-key também funciona
+  fbList = await j('/api/feedback', { headers: { 'x-owner-key': 'chave-teste-do-dono' } });
+  assert.equal(fbList.status, 200);
+  console.log('ok leitura do dono (sem chave/errada recusa, certa lista com média)');
+
+  // anti-spam: 5 por hora do mesmo aparelho; o 6º é recusado
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ rating: 3, message: 'quarto' }) });
+  assert.equal(fb.status, 201);
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ rating: 3, message: 'quinto' }) });
+  assert.equal(fb.status, 201);
+  fb = await j('/api/feedback', { method: 'POST',
+    body: JSON.stringify({ rating: 3, message: 'sexto, spam!' }) });
+  assert.equal(fb.status, 429, JSON.stringify(fb.body));
+  fbList = await j('/api/feedback?key=chave-teste-do-dono');
+  assert.equal(fbList.body.count, 5); // o spam não foi salvo
+  console.log('ok anti-spam (máx. 5/hora, 6º recusado e não salvo)');
 
   console.log('\nTODOS OS TESTES PASSARAM');
   process.exit(0);

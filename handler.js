@@ -35,6 +35,36 @@ async function requirePlayer(req, res) {
   return player;
 }
 
+/** Jogador logado, se houver token válido; senão null (sem bloquear). */
+async function optionalPlayer(req) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (!token) return null;
+  const playerId = await auth.verifyToken(token);
+  if (!playerId) return null;
+  return db.getPlayerById(playerId);
+}
+/** IP só como hash (anti-spam), nunca guardado/exposto em claro. */
+function clientIpHash(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = fwd || (req.socket && req.socket.remoteAddress) || '';
+  if (!ip) return null;
+  return crypto.createHash('sha256').update('torre-maluca-feedback:' + ip).digest('hex');
+}
+/**
+ * Leitura dos feedbacks é só do dono: chave definida na variável de
+ * ambiente OWNER_KEY da hospedagem (nunca no código). Aceita o cabeçalho
+ * x-owner-key ou ?key= (pra abrir fácil no navegador do celular).
+ */
+function ownerKeyOk(req, url) {
+  const expected = process.env.OWNER_KEY || '';
+  if (!expected) return null; // não configurada
+  const given = String(req.headers['x-owner-key'] || url.searchParams.get('key') || '');
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 /**
  * Confirma um pedido se houver pagamento aprovado com valor exato.
  * Idempotente: a troca pending→confirmed acontece uma única vez;
@@ -361,6 +391,67 @@ const routes = {
     } catch (e) {
       console.error('webhook falhou:', e.message);
     }
+  },
+
+  // Feedback dos jogadores: estrelas (1–5, opcional) e/ou texto livre.
+  // Logado vai com o apelido da conta; sem conta também pode (anônimo),
+  // pra não perder nenhuma dica. Anti-spam: no máximo 5 por hora do
+  // mesmo jogador/aparelho.
+  'POST /api/feedback': async (req, res) => {
+    const body = await readBody(req);
+    let rating = null;
+    if (body.rating != null && body.rating !== '') {
+      rating = Number(body.rating);
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return send(res, 400, { error: 'Avaliação precisa ser de 1 a 5 estrelas.' });
+      }
+    }
+    const message = String(body.message || '').trim();
+    if (message.length > 1000) {
+      return send(res, 400, { error: 'Mensagem muito longa (máximo 1000 letras). Resume um pouquinho 🙂' });
+    }
+    if (!rating && !message) {
+      return send(res, 400, { error: 'Escolhe uma estrela ou escreve alguma coisa 🙂' });
+    }
+    let phase = Number(body.phase);
+    phase = Number.isInteger(phase) && phase >= 1 && phase <= 25 ? phase : null;
+    const player = await optionalPlayer(req);
+    const ipHash = clientIpHash(req);
+    const recent = await db.countRecentFeedback({
+      playerId: player ? player.id : null, ipHash, windowMs: 60 * 60 * 1000,
+    });
+    if (recent >= 5) {
+      return send(res, 429, {
+        error: 'Calma aí 😅 Já recebemos vários feedbacks teus agora há pouco. Tenta de novo mais tarde!',
+      });
+    }
+    const fb = await db.createFeedback({
+      id: `fb-${crypto.randomUUID()}`,
+      playerId: player ? player.id : null,
+      nickname: player ? player.nickname : 'Anônimo',
+      rating, message, phase, ipHash,
+    });
+    send(res, 201, { ok: true, id: fb.id });
+  },
+
+  // Só o dono lê os feedbacks (OWNER_KEY na hospedagem). Nunca público.
+  'GET /api/feedback': async (req, res, url) => {
+    const ok = ownerKeyOk(req, url);
+    if (ok === null) {
+      return send(res, 503, {
+        error: 'Leitura de feedback ainda não configurada (falta OWNER_KEY na hospedagem).',
+      });
+    }
+    if (!ok) return send(res, 401, { error: 'Chave do dono errada ou faltando.' });
+    const rawLimit = url.searchParams.get('limit');
+    let limit = rawLimit == null ? 100 : Number(rawLimit);
+    limit = Number.isInteger(limit) ? Math.min(200, Math.max(1, limit)) : 100;
+    const feedback = await db.listFeedback(limit);
+    const rated = feedback.filter(f => f.rating != null);
+    const averageRating = rated.length
+      ? Math.round((rated.reduce((a, f) => a + f.rating, 0) / rated.length) * 10) / 10
+      : null;
+    send(res, 200, { count: feedback.length, averageRating, feedback });
   },
 
   'GET /api/health': async (req, res) => {

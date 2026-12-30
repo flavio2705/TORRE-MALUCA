@@ -40,6 +40,10 @@ async function ensureSchema() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(), confirmed_at TIMESTAMPTZ)`);
       await p.query(`CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      await p.query(`CREATE TABLE IF NOT EXISTS feedback (
+        id TEXT PRIMARY KEY, player_id TEXT, nickname TEXT NOT NULL,
+        rating INTEGER, message TEXT NOT NULL DEFAULT '', phase INTEGER,
+        ip_hash TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
     })();
   }
   return schemaReady;
@@ -48,8 +52,14 @@ async function ensureSchema() {
 // ---- fallback em arquivo (desenvolvimento local) ----
 const FILE = path.join(process.env.VERCEL ? '/tmp' : __dirname, 'data.json');
 function readFile() {
-  try { return JSON.parse(fs.readFileSync(FILE, 'utf8')); }
-  catch { return { players: {}, orders: {}, settings: {} }; }
+  let d;
+  try { d = JSON.parse(fs.readFileSync(FILE, 'utf8')); }
+  catch { d = {}; }
+  if (!d.players) d.players = {};
+  if (!d.orders) d.orders = {};
+  if (!d.settings) d.settings = {};
+  if (!Array.isArray(d.feedback)) d.feedback = [];
+  return d;
 }
 function writeFile(d) { fs.writeFileSync(FILE, JSON.stringify(d, null, 2)); }
 
@@ -148,6 +158,50 @@ const db = {
     return true;
   },
 
+  async createFeedback(fb) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      await getPool().query(
+        `INSERT INTO feedback (id, player_id, nickname, rating, message, phase, ip_hash)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [fb.id, fb.playerId || null, fb.nickname,
+          fb.rating != null ? fb.rating : null, fb.message || '',
+          fb.phase != null ? fb.phase : null, fb.ipHash || null]);
+      return fb;
+    }
+    const d = readFile();
+    const saved = { ...fb, createdAt: new Date().toISOString() };
+    d.feedback.push(saved); writeFile(d);
+    return saved;
+  },
+  /** Quantos feedbacks recentes do mesmo jogador ou do mesmo aparelho/IP (anti-spam). */
+  async countRecentFeedback({ playerId, ipHash, windowMs }) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        `SELECT count(*)::int AS n FROM feedback
+         WHERE created_at > now() - ($1 || ' milliseconds')::interval
+           AND (($2::text IS NOT NULL AND player_id = $2)
+             OR ($3::text IS NOT NULL AND ip_hash = $3))`,
+        [String(windowMs), playerId || null, ipHash || null]);
+      return r.rows[0].n;
+    }
+    const since = Date.now() - windowMs;
+    return readFile().feedback.filter(f =>
+      new Date(f.createdAt).getTime() > since &&
+      ((playerId && f.playerId === playerId) || (ipHash && f.ipHash === ipHash))).length;
+  },
+  /** Feedbacks mais recentes primeiro (só o dono lê, via OWNER_KEY). */
+  async listFeedback(limit = 100) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        'SELECT * FROM feedback ORDER BY created_at DESC LIMIT $1', [limit]);
+      return r.rows.map(rowToFeedback);
+    }
+    return readFile().feedback.slice().reverse().slice(0, limit).map(rowToFeedback);
+  },
+
   async getSetting(key) {
     if (DATABASE_URL) {
       await ensureSchema();
@@ -177,6 +231,20 @@ function rowToOrder(r) {
     amount: Number(r.amount), status: r.status,
     preferenceId: r.preference_id, paymentId: r.payment_id,
     createdAt: r.created_at, confirmedAt: r.confirmed_at,
+  };
+}
+
+function rowToFeedback(r) {
+  // Aceita linha do Postgres (snake_case) e item do data.json (camelCase).
+  // Nunca devolve ip_hash/ipHash nem player_id: leitura é só do dono,
+  // mas nem ele precisa do IP de ninguém.
+  return {
+    id: r.id,
+    nickname: r.nickname,
+    rating: r.rating != null ? Number(r.rating) : null,
+    message: r.message || '',
+    phase: r.phase != null ? Number(r.phase) : null,
+    createdAt: r.created_at || r.createdAt || null,
   };
 }
 

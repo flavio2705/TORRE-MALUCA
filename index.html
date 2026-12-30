@@ -72,6 +72,7 @@
     background:linear-gradient(180deg,#ffd94d,#ffb31a); color:#17203d;
     border:3px solid #17203d; border-radius:20px; box-shadow:0 6px 0 #17203d; }
   .btn-big:active{ transform:translateY(4px); box-shadow:0 2px 0 #17203d; }
+  .btn-big[disabled]{ opacity:.65; }
   .btn-ghost{ display:flex; align-items:center; justify-content:center; gap:8px; width:100%;
     padding:13px; margin:8px 0 0; font-family:'Fredoka',sans-serif; font-weight:600; font-size:16.5px;
     background:var(--card); color:var(--text); border:2.5px solid var(--card-line); border-radius:17px; }
@@ -257,6 +258,18 @@
   .notice-msg{ font-size:16.5px; font-weight:800; line-height:1.45; margin:6px 4px 12px; }
   .notice-actions .btn-big,.notice-actions .btn-revive{ margin:8px 0 0; }
   .notice-actions .btn-ghost{ margin-top:8px; }
+  /* feedback dos jogadores */
+  .stars-row{ display:flex; justify-content:center; gap:2px; margin:6px 0 0; }
+  .star-btn{ background:none; border:none; padding:2px 3px; font-size:42px; line-height:1;
+    color:rgba(127,140,200,.35); transition:transform .15s cubic-bezier(.2,1.8,.4,1); }
+  .star-btn.sel{ color:#ffb31a; text-shadow:0 3px 0 rgba(23,32,61,.85); transform:scale(1.14) rotate(-4deg); }
+  .star-btn:active{ transform:scale(.92); }
+  #feedback-rating-label{ text-align:center; color:var(--orange); font-weight:900;
+    font-size:15px; min-height:22px; margin:2px 0 4px; }
+  textarea.feedback-text{ width:100%; min-height:104px; padding:14px; border-radius:14px;
+    border:2.5px solid var(--card-line); background:var(--card); color:var(--text);
+    font:inherit; font-size:16px; margin:6px 0; resize:vertical; }
+  #feedback-who{ text-align:center; margin:8px 0 0; }
   @media (prefers-reduced-motion: reduce){
     #hint{ animation:none; } .panel,.overlay .box{ animation:none; }
   }
@@ -308,6 +321,7 @@
       <button class="btn-big" id="btn-play">▶ JOGAR · FASE 1</button>
       <button class="btn-ghost" id="btn-shop">🛍️ Loja · Premium, visuais e power-ups</button>
       <div id="menu-account"></div>
+      <button class="btn-ghost" id="btn-feedback">💬 Feedback · conta pra gente</button>
       <p class="menu-footer">Toque pra soltar · cada bloco tem sua manha: leia a cara e o material</p>
     </div></div>
   </section>
@@ -358,6 +372,30 @@
         <button class="close-x" data-back>✕</button>
       </div>
       <div id="ranking-list"><p class="muted">Carregando…</p></div>
+    </div></div>
+  </section>
+
+  <!-- FEEDBACK -->
+  <section id="screen-feedback" class="screen">
+    <div class="sheet-wrap"><div class="panel">
+      <div class="topbar">
+        <h2 class="panel-title">💬 Feedback</h2>
+        <button class="close-x" data-back>✕</button>
+      </div>
+      <p class="tagline">Como tá a experiência? Manda dica, sugestão ou problema — a gente lê tudo!</p>
+      <div class="stars-row" id="feedback-stars">
+        <button class="star-btn" data-star="1" aria-label="1 estrela">★</button>
+        <button class="star-btn" data-star="2" aria-label="2 estrelas">★</button>
+        <button class="star-btn" data-star="3" aria-label="3 estrelas">★</button>
+        <button class="star-btn" data-star="4" aria-label="4 estrelas">★</button>
+        <button class="star-btn" data-star="5" aria-label="5 estrelas">★</button>
+      </div>
+      <p id="feedback-rating-label">Toca nas estrelas pra avaliar</p>
+      <textarea class="feedback-text" id="feedback-message" maxlength="1000"
+        placeholder="Escreve aqui tua dica, ideia ou o problema que tu viu…"></textarea>
+      <p class="error" id="feedback-error"></p>
+      <button class="btn-big" id="btn-send-feedback">Enviar feedback 💬</button>
+      <p class="muted" id="feedback-who"></p>
     </div></div>
   </section>
 </div>
@@ -603,6 +641,52 @@ document.querySelectorAll('#ui-diff button').forEach(b => b.onclick = () => {
 document.querySelectorAll('[data-back]').forEach(b => b.onclick = () => { renderMenu(); show('screen-menu'); });
 $('ui-premium-btn').onclick = () => openShop('coins');
 $('btn-shop').onclick = () => openShop('powerups');
+
+/* ================= feedback dos jogadores ================= */
+let feedbackRating = 0;
+const FEEDBACK_LABELS = ['', '😖 Muito ruim', '😐 Fraquinho', '🙂 Tá legal',
+  '😄 Muito bom!', '🤩 Amei demais!'];
+function renderFeedbackStars() {
+  document.querySelectorAll('#feedback-stars .star-btn').forEach(b =>
+    b.classList.toggle('sel', Number(b.dataset.star) <= feedbackRating));
+  $('feedback-rating-label').textContent = feedbackRating
+    ? FEEDBACK_LABELS[feedbackRating] : 'Toca nas estrelas pra avaliar';
+}
+document.querySelectorAll('#feedback-stars .star-btn').forEach(b => b.onclick = () => {
+  const n = Number(b.dataset.star);
+  feedbackRating = feedbackRating === n ? 0 : n; // tocar de novo limpa
+  renderFeedbackStars();
+});
+$('btn-feedback').onclick = () => {
+  $('feedback-error').textContent = '';
+  $('feedback-who').textContent = token
+    ? `Enviando como ${nickname} 👤`
+    : 'Pode enviar sem conta mesmo 😊';
+  renderFeedbackStars();
+  show('screen-feedback');
+};
+$('btn-send-feedback').onclick = async () => {
+  const btn = $('btn-send-feedback');
+  const message = $('feedback-message').value.trim();
+  $('feedback-error').textContent = '';
+  if (!feedbackRating && !message) {
+    $('feedback-error').textContent = 'Escolhe uma estrela ou escreve alguma coisa 🙂';
+    return;
+  }
+  btn.disabled = true; btn.textContent = 'Enviando… 💬';
+  try {
+    await api('/api/feedback', { method:'POST', body: JSON.stringify({
+      rating: feedbackRating || null, message, phase: selectedPhase }) });
+    feedbackRating = 0; $('feedback-message').value = '';
+    renderMenu(); show('screen-menu');
+    gameAlert('Valeu demais! Teu feedback ajuda a deixar a torre cada vez mais maluca 🎉',
+      'Feedback enviado!', '💬');
+  } catch (e) {
+    $('feedback-error').textContent = e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Enviar feedback 💬';
+  }
+};
 $('btn-ranking').onclick = async () => {
   show('screen-ranking');
   try {

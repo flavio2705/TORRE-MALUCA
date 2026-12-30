@@ -4,6 +4,8 @@ Este é o jogo completo, com **confirmação automática de pagamento do
 Mercado Pago**: o jogador paga por **Pix de qualquer banco** (QR code e
 código copia e cola direto na tela do jogo, sem entrar no Mercado Pago;
 cartão também dá) e o Premium/moedas liberam sozinhos na conta dele.
+Também tem **feedback dos jogadores**: botão "💬 Feedback" no menu, com
+estrelas e texto livre, salvo no banco pra você ler (passo 7).
 
 **Todos os arquivos ficam soltos, sem pasta nenhuma.** São estes 14:
 
@@ -75,6 +77,35 @@ Nunca mande ele no chat, nem coloque dentro dos arquivos do jogo.
 3. Se confirmar sozinho, está tudo certo: pode divulgar.
    Se não confirmar, confira se o `MP_ACCESS_TOKEN` foi colado certo
    (sem espaços) e se você fez **Redeploy** depois de colar.
+
+## 7. Ler o feedback dos jogadores (só você)
+
+No menu do jogo tem o botão **💬 Feedback**: o jogador avalia com
+estrelas e/ou escreve dica, sugestão ou problema (logado vai com o
+apelido dele; sem conta também pode). Fica tudo salvo no banco.
+Pra você ler, precisa de uma **chave do dono**:
+
+1. No projeto da Vercel: **Settings → Environment Variables**.
+2. Adicione uma variável:
+   - **Key (nome):** `OWNER_KEY`
+   - **Value (valor):** uma senha longa inventada por você
+     (ex.: uma frase com números que só você sabe).
+3. Marque **Production** (e Preview, se aparecer), toque em **Save**
+   e faça **Redeploy** (Deployments → ⋯ → Redeploy).
+
+Pra consultar, abra no navegador do celular (troque pelo seu link
+e pela sua chave):
+
+```
+https://torre-maluca-two.vercel.app/api/feedback?key=SUA_CHAVE
+```
+
+Aparece a lista dos feedbacks mais recentes (apelido, estrelas,
+texto e data) e a média das estrelas. Sem a chave, ninguém vê nada.
+
+🔒 Trate esse link como senha: não divulgue, não mande pra ninguém.
+Se aparecer "falta OWNER_KEY", a variável não foi salva ou faltou o
+Redeploy. Se aparecer "Chave do dono errada", confira a chave digitada.
 
 ---
 
