@@ -17,7 +17,7 @@
  * instalado detectar a versão nova mesmo se só o index.html mudar —
  * e a página também confere o ETag da página ao abrir/voltar ao app.
  */
-const CACHE = 'torre-maluca-v3';
+const CACHE = 'torre-maluca-v4';
 const PRECACHE = [
   '/',
   '/index.html',

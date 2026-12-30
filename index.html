@@ -773,9 +773,23 @@ async function api(path, options = {}) {
 /* Contador de visitas (invisível): 1x por sessão avisa o servidor que
    o jogo abriu, com um id aleatório deste aparelho (sem dado pessoal),
    pra o dono saber quanta gente passa por aqui — mesmo sem criar conta.
-   Falhou (offline etc.)? Silêncio total, o jogo não muda em nada. */
+   Visita do próprio dono NÃO conta: aparelho marcado com ?dono=1
+   (flag tm_owner guardada; ?dono=0 desmarca) ou conta do dono (Fsg)
+   já logada neste aparelho. Falhou (offline etc.)? Silêncio total,
+   o jogo não muda em nada. */
 function registerVisit() {
   try {
+    const params = new URLSearchParams(location.search);
+    if (params.has('dono')) {
+      if (params.get('dono') === '1') localStorage.setItem('tm_owner', '1');
+      else localStorage.removeItem('tm_owner');
+      params.delete('dono');
+      const query = params.toString();
+      history.replaceState(null, '',
+        location.pathname + (query ? '?' + query : '') + location.hash);
+    }
+    if (localStorage.getItem('tm_owner') === '1') return;
+    if (token && nickname.trim().toLowerCase() === 'fsg') return;
     if (sessionStorage.getItem('tm_visit_counted')) return;
     let deviceId = localStorage.getItem('tm_device_id') || '';
     if (!/^[A-Za-z0-9_-]{16,80}$/.test(deviceId)) {

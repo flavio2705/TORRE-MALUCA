@@ -123,6 +123,56 @@ const { PRODUCTS } = require('./catalog');
   assert.match(pageText, /registerVisit\(\);/);
   assert.match(pageText, /tm_device_id/);
   assert.match(pageText, /tm_visit_counted/);
+  // visita do dono não conta: flag ?dono=1 no aparelho e/ou conta
+  // Fsg logada. Roda o registerVisit real da página num sandbox.
+  const visitFn = pageText.match(
+    /function registerVisit\(\) \{[\s\S]*?\n\}\n(?=function saveLocal)/);
+  assert.ok(visitFn, 'registerVisit extraível da página');
+  const vmVisit = require('vm');
+  const runVisit = ({ search = '', local = {}, token: tk = '',
+      nickname: nick = '' } = {}) => {
+    const localStore = new Map(Object.entries(local));
+    const sessionStore = new Map();
+    const storage = store => ({
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: k => store.delete(k),
+    });
+    const calls = { fetch: 0, replaced: null };
+    const sandbox = {
+      URLSearchParams, JSON, Date, Math,
+      localStorage: storage(localStore),
+      sessionStorage: storage(sessionStore),
+      location: { search, pathname: '/', hash: '' },
+      history: { replaceState: (a, b, url) => { calls.replaced = url; } },
+      crypto: { randomUUID: () => 'device-sandbox-0001' },
+      fetch: () => { calls.fetch++; return Promise.resolve(); },
+      token: tk, nickname: nick,
+    };
+    vmVisit.runInNewContext(visitFn[0] + '\nregisterVisit();', sandbox);
+    return { ...calls, local: Object.fromEntries(localStore) };
+  };
+  // aparelho comum, sem conta: conta
+  assert.equal(runVisit().fetch, 1, 'visita comum conta');
+  // ?dono=1 marca o aparelho, limpa a URL e já não conta nessa abertura
+  let dono = runVisit({ search: '?dono=1' });
+  assert.equal(dono.fetch, 0, '?dono=1 não conta');
+  assert.equal(dono.local.tm_owner, '1', '?dono=1 grava a flag');
+  assert.equal(dono.replaced, '/', '?dono=1 sai da URL sem recarregar');
+  // flag guardada: aberturas seguintes também não contam
+  assert.equal(runVisit({ local: dono.local }).fetch, 0,
+    'aparelho do dono não conta nas próximas aberturas');
+  // ?dono=0 desmarca e volta a contar (pra testar)
+  dono = runVisit({ search: '?dono=0', local: dono.local });
+  assert.equal(dono.fetch, 1, '?dono=0 volta a contar');
+  assert.equal(dono.local.tm_owner, undefined, '?dono=0 remove a flag');
+  // conta do dono logada (sessão guardada): não conta, mesmo sem flag
+  assert.equal(runVisit({ token: 'tk', nickname: 'Fsg' }).fetch, 0,
+    'Fsg logado não conta');
+  // outro jogador logado conta normalmente
+  assert.equal(runVisit({ token: 'tk', nickname: 'Outro' }).fetch, 1,
+    'outro jogador logado conta');
+  console.log('ok visita do dono fora do contador (?dono=1 e Fsg logado)');
   let visits = await j('/api/visits');
   assert.equal(visits.status, 200);
   assert.deepEqual(
@@ -746,7 +796,7 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(swRes.headers.get('service-worker-allowed'), '/');
   const swCode = await swRes.text();
   assert.match(swCode, /startsWith\('\/api\/'\)/); // API nunca cacheia
-  assert.match(swCode, /torre-maluca-v3/); // versão do cache subiu
+  assert.match(swCode, /torre-maluca-v4/); // versão do cache subiu
   assert.match(swCode, /skipWaiting/);
   assert.match(swCode, /clients\.claim/);
   assert.match(swCode, /cache: 'no-store'/); // página nunca presa em cache velho
@@ -784,7 +834,7 @@ const { PRODUCTS } = require('./catalog');
     fetch: (...a) => swFetch(...a),
     caches: {
       open: async () => fakeCache,
-      keys: async () => ['torre-maluca-v2', 'torre-maluca-v3', 'cache-velho'],
+      keys: async () => ['torre-maluca-v3', 'torre-maluca-v4', 'cache-velho'],
       delete: async k => { deletedCaches.push(k); return true; },
     },
   };
@@ -807,7 +857,7 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(skipWaitingCalled, true, 'install chama skipWaiting');
   listeners.activate({ waitUntil: p => { waited = p; } });
   await waited;
-  assert.deepEqual(deletedCaches.sort(), ['cache-velho', 'torre-maluca-v2'],
+  assert.deepEqual(deletedCaches.sort(), ['cache-velho', 'torre-maluca-v3'],
     'activate limpa caches antigos e mantém o atual');
   assert.equal(claimCalled, true, 'activate assume as páginas (clients.claim)');
   // /api/* não passa pelo service worker (rede direta)
