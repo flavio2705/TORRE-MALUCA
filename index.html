@@ -2947,7 +2947,7 @@ function checkWin() {
     let stars = 1;
     if (run.perfects >= run.phase.perfects * 1.5 || widthRatio >= 0.55) stars = 2;
     if (run.perfects >= run.phase.perfects * 2 && widthRatio >= 0.4) stars = 3;
-    let bonus = Math.round(60 + 25 * (run.phase.n - 1) + 20 * stars);
+    let bonus = 40 + 10 * stars; // meta: 40 garantidas + 10 por estrela
     if (run.active.double) bonus *= 2;
     run.coins += bonus;
     state.stars[run.phase.n] = Math.max(state.stars[run.phase.n] || 0, stars);
@@ -2962,9 +2962,7 @@ function checkWin() {
 function gameOver() {
   const floors = run.tower.length - 1;
   state.best[run.phase.n] = Math.max(state.best[run.phase.n] || 0, floors);
-  const consolation = Math.floor(floors / 4);
-  run.coins += consolation;
-  finishRun(false, 0, consolation);
+  finishRun(false, 0, 0); // perder: sem moedas de consolação
 }
 function finishRun(won, stars, bonus) {
   run.over = true;

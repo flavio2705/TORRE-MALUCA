@@ -34,6 +34,9 @@ const { PRODUCTS } = require('./catalog');
   assert.match(pageText, /TORRE/);
   // partida sem etiqueta de dificuldade (bolinhas + nome do bloco pendurado)
   assert.doesNotMatch(pageText, /etiqueta de dificuldade|diffDots/);
+  // economia: meta garante 40 moedas + 10 por estrela; perder não dá consolação
+  assert.match(pageText, /let bonus = 40 \+ 10 \* stars/);
+  assert.doesNotMatch(pageText, /60 \+ 25 \* \(run\.phase\.n - 1\)|consolation/);
   console.log('ok página inicial');
 
   // health: sem token, automático desligado e dito claramente
