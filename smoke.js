@@ -71,6 +71,32 @@ const { PRODUCTS } = require('./catalog');
   assert.match(pageText, /'neve'|'areia'|'corrente'|'estrelas'|'cinzas'/);
   assert.match(pageText, /TEMPESTADE/);
   assert.match(pageText, /sfx\.thunder\(\)/);
+  // menu organizado: status numa cápsula, ações secundárias numa lista só,
+  // sem rodapé repetindo a dica e sem Premium repetido no subtítulo da loja
+  assert.match(pageText, /class="panel menu-panel"/);
+  assert.match(pageText, /class="menu-status" aria-label="Moedas e vidas"/);
+  assert.match(pageText, /class="menu-actions"/);
+  assert.match(pageText, /class="menu-row" id="btn-shop"/);
+  assert.match(pageText, /class="menu-row" id="btn-feedback"/);
+  assert.match(pageText, /Visuais e power-ups/);
+  assert.doesNotMatch(pageText, /menu-footer|Loja · Premium|Toque pra soltar · cada bloco/);
+  assert.match(pageText, /\.phases\{ display:flex; flex-wrap:wrap; justify-content:center;/);
+  assert.match(pageText, /#menu-backpack:empty\{ display:none; \}/);
+  // Premium/login/feedback desenhados (SVG, sem emoji de caixa) e funções iguais
+  assert.match(pageText, /const crownIcon = `<svg class="premium-crown"/);
+  assert.match(pageText, /premiumBtn\.classList\.toggle\('is-active', !!state\.premium\)/);
+  assert.match(pageText, /Premium ativo<\/span>\$\{premiumCheckIcon\}/);
+  assert.match(pageText, /const accountAvatarIcon =/);
+  assert.match(pageText, /class="saved-seal"/);
+  assert.match(pageText, /id="btn-account-exit"/);
+  assert.match(pageText, /Entrar ou criar conta · salvar progresso/);
+  assert.match(pageText, /class="feedback-stars"/);
+  assert.doesNotMatch(pageText, /👑 Premium|👤 \$\{nickname\}|💬 Feedback · conta pra gente/);
+  assert.match(pageText, /\$\('ui-premium-btn'\)\.onclick = \(\) => openShop\('coins'\);/);
+  assert.match(pageText, /\$\('btn-shop'\)\.onclick = \(\) => openShop\('powerups'\);/);
+  assert.match(pageText, /\$\('btn-account'\)\.onclick = \(\) => show\('screen-account'\);/);
+  assert.match(pageText, /\$\('btn-account-exit'\)\.onclick = async \(\) => \{/);
+  assert.match(pageText, /\$\('btn-feedback'\)\.onclick = \(\) => \{/);
   console.log('ok página inicial');
 
   // health: sem token, automático desligado e dito claramente
@@ -752,6 +778,113 @@ const { PRODUCTS } = require('./catalog');
     assert.equal(page2.reloads(), 1, 'passados 30s, atualização pendente recarrega');
   }
   console.log('ok atualização automática (SW novo + ETag, espera menu, uma vez só, anti-loop)');
+
+  // ---- menu: botões novos clicam igual (harness do renderMenu real) ----
+  {
+    const menuStart = pageHtml.indexOf('const escapeHtml =');
+    const menuEnd = pageHtml.indexOf("\ndocument.querySelectorAll('#ui-diff button')", menuStart);
+    assert.ok(menuStart > 0 && menuEnd > menuStart, 'bloco do menu presente');
+    const menuCode = pageHtml.slice(menuStart, menuEnd);
+    const handlerEnd = pageHtml.indexOf("\n$('btn-send-feedback')", menuEnd);
+    assert.ok(handlerEnd > menuEnd, 'handlers do menu presentes');
+    const handlerCode = pageHtml.slice(menuEnd + 1, handlerEnd);
+
+    const els = {};
+    const makeEl = id => {
+      const el = {
+        id, textContent: '', style: {}, dataset: {}, children: [], scrollTop: 0,
+        attrs: {}, _html: '', _classes: new Set(),
+        setAttribute(k, v) { this.attrs[k] = v; },
+        appendChild(child) { this.children.push(child); return child; },
+      };
+      el.classList = {
+        toggle: (c, force) => { if (force) el._classes.add(c); else el._classes.delete(c); },
+        add: c => el._classes.add(c), remove: c => el._classes.delete(c),
+        contains: c => el._classes.has(c),
+      };
+      Object.defineProperty(el, 'innerHTML', {
+        get() { return this._html; },
+        set(v) {
+          this._html = v;
+          if (id === 'ui-phases' && v === '') this.children = [];
+          if (id === 'menu-account') {
+            delete els['btn-account']; delete els['btn-account-exit'];
+            if (v.includes('id="btn-account"')) els['btn-account'] = makeEl('btn-account');
+            if (v.includes('id="btn-account-exit"')) {
+              els['btn-account-exit'] = makeEl('btn-account-exit');
+            }
+          }
+        },
+      });
+      return el;
+    };
+    const elForMenu = id => els[id] || (els[id] = makeEl(id));
+    const diffBtns = ['easy', 'medium', 'hard'].map(diff => {
+      const b = makeEl('diff-' + diff); b.dataset.diff = diff; return b;
+    });
+    const calls = { shop: [], show: [], removed: [], confirm: 0 };
+    const menuSandbox = {
+      console, Promise,
+      $: elForMenu,
+      document: {
+        createElement: () => makeEl(''),
+        querySelectorAll: sel => sel === '#ui-diff button' ? diffBtns : [],
+      },
+      token: 'tok', nickname: 'Fsg', selectedPhase: 2,
+      state: { coins: 102, premium: false, unlockedPhase: 3, stars: { 1: 2, 2: 3 },
+        difficulty: 'hard', inventory: { refill: 4 } },
+      PHASES: Array.from({ length: 25 }, (_, i) => ({
+        n: i + 1, name: i === 1 ? 'Praia Tropical' : 'Fase ' + (i + 1),
+        floors: 20 + i * 2, perfects: 5 + i, thumb: ['#123456', '#abcdef'],
+      })),
+      DIFFS: { easy: { label: 'Fácil' }, medium: { label: 'Médio' }, hard: { label: 'Hard' } },
+      bestFor: () => 0,
+      updateLivesClock: () => {},
+      gameConfirm: async () => { calls.confirm++; return true; },
+      localStorage: { removeItem: k => calls.removed.push(k) },
+      show: id => calls.show.push(id),
+      openShop: tab => calls.shop.push(tab),
+      saveLocal: () => {}, sync: () => {},
+    };
+    vm.runInNewContext(menuCode, menuSandbox);
+    vm.runInNewContext(handlerCode, menuSandbox);
+    menuSandbox.renderMenu();
+    // logado, sem Premium: coroa desenhada, nome + selo + sair separado
+    assert.match(elForMenu('ui-premium-btn').innerHTML, /premium-crown/);
+    assert.match(elForMenu('ui-premium-btn').innerHTML, /<span>Premium<\/span>/);
+    assert.equal(elForMenu('ui-premium-btn').classList.contains('is-active'), false);
+    assert.match(elForMenu('menu-account').innerHTML, />Fsg</);
+    assert.match(elForMenu('menu-account').innerHTML, /saved-seal/);
+    assert.ok(els['btn-account-exit'], 'sair é botão separado');
+    assert.match(elForMenu('menu-phase-info').innerHTML, /meta 22 andares \+ ★6/);
+    assert.match(elForMenu('menu-phase-info').innerHTML, /recorde 0 andares/);
+    assert.doesNotMatch(elForMenu('menu-phase-info').innerHTML, /Hard · recorde/);
+    // cliques: Premium abre loja (coins), Loja abre power-ups, Feedback abre formulário
+    els['ui-premium-btn'].onclick();
+    els['btn-shop'].onclick();
+    els['btn-feedback'].onclick();
+    assert.deepEqual(calls.shop, ['coins', 'powerups']);
+    assert.deepEqual(calls.show, ['screen-feedback']);
+    // sair pede confirmação, limpa a conta e o menu vira chamada de login
+    await els['btn-account-exit'].onclick();
+    assert.equal(calls.confirm, 1);
+    assert.deepEqual(calls.removed, ['tm_token', 'tm_nickname']);
+    assert.equal(menuSandbox.token, '');
+    assert.match(elForMenu('menu-account').innerHTML, /Minha conta/);
+    assert.match(elForMenu('menu-account').innerHTML, /salvar progresso/);
+    els['btn-account'].onclick();
+    assert.deepEqual(calls.show, ['screen-feedback', 'screen-account']);
+    // Premium ativo: estado próprio (sem cara de compra) e apelido escapado
+    menuSandbox.state.premium = true;
+    menuSandbox.token = 'tok'; menuSandbox.nickname = '<b>Fsg</b>';
+    menuSandbox.renderMenu();
+    assert.equal(elForMenu('ui-premium-btn').classList.contains('is-active'), true);
+    assert.match(elForMenu('ui-premium-btn').innerHTML, /Premium ativo/);
+    assert.match(elForMenu('ui-premium-btn').innerHTML, /premium-check/);
+    assert.match(elForMenu('menu-account').innerHTML, /&lt;b&gt;Fsg&lt;\/b&gt;/);
+    assert.doesNotMatch(elForMenu('menu-account').innerHTML, /<b>Fsg<\/b>/);
+    console.log('ok menu organizado (Premium/conta/feedback novos, cliques iguais)');
+  }
 
   console.log('\nTODOS OS TESTES PASSARAM');
   process.exit(0);
