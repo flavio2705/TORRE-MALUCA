@@ -52,6 +52,16 @@ function clientIpHash(req) {
   return crypto.createHash('sha256').update('torre-maluca-feedback:' + ip).digest('hex');
 }
 
+/* Contador de visitas: dia no fuso do dono (America/Boa_Vista), pra
+   "hoje" bater com o dia dele, e teto de sessões por dispositivo/dia. */
+const VISIT_DAILY_CAP = 20;
+function visitDay(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Boa_Vista',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(now);
+}
+
 /* ================= recuperação de senha =================
    Código simples e sequencial (TORRE01, TORRE02...), como o Flávio pediu.
    Como ele é previsível, a proteção é a trava contra chute: erro conta
@@ -782,6 +792,32 @@ const routes = {
       : null;
     if (html) return sendHtml(res, 200, feedbackListPage(feedback, averageRating));
     send(res, 200, { count: feedback.length, averageRating, feedback });
+  },
+
+  // Contador de visitas (bastidor, invisível pro jogador): o cliente
+  // manda 1x por sessão um id aleatório do dispositivo; aqui só fica
+  // o hash dele + o dia, sem IP e sem dado pessoal. Teto por
+  // dispositivo/dia pra recarregar sem parar não inflar o número.
+  'POST /api/visit': async (req, res) => {
+    const { deviceId } = await readBody(req);
+    const id = String(deviceId || '');
+    if (!/^[A-Za-z0-9_-]{16,80}$/.test(id)) {
+      return send(res, 400, { error: 'Visita inválida.' });
+    }
+    const deviceHash = crypto.createHash('sha256')
+      .update('torre-maluca-visit:' + id).digest('hex');
+    const day = visitDay();
+    const counted = await db.recordVisit(deviceHash, day, VISIT_DAILY_CAP);
+    const stats = await db.getVisitStats(day);
+    send(res, 200, { ok: true, counted, dia: day, ...stats });
+  },
+
+  // Leitura pública dos totais (pro monitoramento do dono consultar):
+  // só números, nenhum id/hash de dispositivo sai daqui.
+  'GET /api/visits': async (req, res) => {
+    const day = visitDay();
+    const stats = await db.getVisitStats(day);
+    send(res, 200, { dia: day, ...stats });
   },
 
   'GET /api/health': async (req, res) => {

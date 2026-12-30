@@ -53,6 +53,12 @@ async function ensureSchema() {
       await p.query(`CREATE TABLE IF NOT EXISTS recovery_guard (
         key TEXT PRIMARY KEY, fails INTEGER NOT NULL DEFAULT 0,
         locked_until TIMESTAMPTZ, last_fail_at TIMESTAMPTZ)`);
+      // Contador de visitas: só o HASH do id aleatório do dispositivo
+      // + o dia + quantas sessões naquele dia. Sem IP, sem dado pessoal.
+      await p.query(`CREATE TABLE IF NOT EXISTS visits (
+        device_hash TEXT NOT NULL, day DATE NOT NULL,
+        visits INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (device_hash, day))`);
     })();
   }
   return schemaReady;
@@ -69,6 +75,7 @@ function readFile() {
   if (!d.settings) d.settings = {};
   if (!Array.isArray(d.feedback)) d.feedback = [];
   if (!d.recoveryGuard) d.recoveryGuard = {};
+  if (!d.visits) d.visits = {};
   return d;
 }
 function writeFile(d) { fs.writeFileSync(FILE, JSON.stringify(d, null, 2)); }
@@ -315,6 +322,70 @@ const db = {
       return r.rows.map(rowToFeedback);
     }
     return readFile().feedback.slice().reverse().slice(0, limit).map(rowToFeedback);
+  },
+
+  /**
+   * Registra 1 visita (sessão) do dispositivo no dia, com teto por
+   * dispositivo/dia pra recarregar sem parar não inflar o contador.
+   * Retorna true só se contou.
+   */
+  async recordVisit(deviceHash, day, dailyCap) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        `INSERT INTO visits (device_hash, day, visits) VALUES ($1,$2,1)
+         ON CONFLICT (device_hash, day) DO UPDATE
+           SET visits = visits.visits + 1
+           WHERE visits.visits < $3
+         RETURNING visits`, [deviceHash, day, dailyCap]);
+      return r.rowCount === 1;
+    }
+    const d = readFile();
+    const key = `${day}|${deviceHash}`;
+    const current = Number(d.visits[key]) || 0;
+    if (current >= dailyCap) return false;
+    d.visits[key] = current + 1;
+    writeFile(d);
+    return true;
+  },
+  /** Totais do contador: visitas, visitas de hoje e dispositivos únicos. */
+  async getVisitStats(day) {
+    if (DATABASE_URL) {
+      await ensureSchema();
+      const r = await getPool().query(
+        `SELECT COALESCE(SUM(visits),0)::int AS total,
+                COALESCE(SUM(visits) FILTER (WHERE day = $1),0)::int AS hoje,
+                COUNT(DISTINCT device_hash)::int AS dispositivos_unicos,
+                COUNT(DISTINCT device_hash) FILTER (WHERE day = $1)::int
+                  AS dispositivos_hoje
+         FROM visits`, [day]);
+      const row = r.rows[0];
+      return {
+        total: Number(row.total) || 0,
+        hoje: Number(row.hoje) || 0,
+        dispositivos_unicos: Number(row.dispositivos_unicos) || 0,
+        dispositivos_hoje: Number(row.dispositivos_hoje) || 0,
+      };
+    }
+    const entries = Object.entries(readFile().visits);
+    const devices = new Set();
+    const devicesToday = new Set();
+    let total = 0;
+    let hoje = 0;
+    for (const [key, count] of entries) {
+      const sep = key.indexOf('|');
+      const entryDay = key.slice(0, sep);
+      const deviceHash = key.slice(sep + 1);
+      const n = Number(count) || 0;
+      total += n;
+      devices.add(deviceHash);
+      if (entryDay === day) { hoje += n; devicesToday.add(deviceHash); }
+    }
+    return {
+      total, hoje,
+      dispositivos_unicos: devices.size,
+      dispositivos_hoje: devicesToday.size,
+    };
   },
 
   async getSetting(key) {

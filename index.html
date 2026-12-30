@@ -770,6 +770,28 @@ async function api(path, options = {}) {
   if (!res.ok) { const e = new Error(data.error || 'Algo deu errado.'); e.data = data; throw e; }
   return data;
 }
+/* Contador de visitas (invisível): 1x por sessão avisa o servidor que
+   o jogo abriu, com um id aleatório deste aparelho (sem dado pessoal),
+   pra o dono saber quanta gente passa por aqui — mesmo sem criar conta.
+   Falhou (offline etc.)? Silêncio total, o jogo não muda em nada. */
+function registerVisit() {
+  try {
+    if (sessionStorage.getItem('tm_visit_counted')) return;
+    let deviceId = localStorage.getItem('tm_device_id') || '';
+    if (!/^[A-Za-z0-9_-]{16,80}$/.test(deviceId)) {
+      deviceId = (crypto.randomUUID ? crypto.randomUUID()
+        : 'dev-' + Date.now().toString(36) + '-' +
+          Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
+      localStorage.setItem('tm_device_id', deviceId);
+    }
+    sessionStorage.setItem('tm_visit_counted', '1');
+    fetch('/api/visit', {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId }),
+    }).catch(() => { /* bastidor: nunca atrapalha o jogo */ });
+  } catch { /* sem storage: só não conta */ }
+}
 function saveLocal() {
   localStorage.setItem('tm_state', JSON.stringify(state));
   if (token) localStorage.setItem('tm_token', token);
@@ -4017,6 +4039,7 @@ function drawIdle(dt) {
   drawParticles(ctx);
 }
 renderMenu();
+registerVisit();
 ensureLoop();
 </script>
 </body>

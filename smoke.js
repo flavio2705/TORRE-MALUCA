@@ -118,6 +118,53 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(health.body.paymentAutomatic, false);
   console.log('ok health sem token');
 
+  // contador de visitas: cliente avisa 1x por sessão, servidor guarda
+  // só hash do dispositivo + dia; leitura pública só com os totais
+  assert.match(pageText, /registerVisit\(\);/);
+  assert.match(pageText, /tm_device_id/);
+  assert.match(pageText, /tm_visit_counted/);
+  let visits = await j('/api/visits');
+  assert.equal(visits.status, 200);
+  assert.deepEqual(
+    [visits.body.total, visits.body.hoje, visits.body.dispositivos_unicos],
+    [0, 0, 0]);
+  let visit = await j('/api/visit', { method: 'POST',
+    body: JSON.stringify({ deviceId: 'aparelho-teste-0001' }) });
+  assert.equal(visit.status, 200);
+  assert.equal(visit.body.counted, true);
+  assert.deepEqual(
+    [visit.body.total, visit.body.hoje, visit.body.dispositivos_unicos],
+    [1, 1, 1]);
+  // mesmo aparelho de novo (outra sessão): conta visita, não dispositivo
+  visit = await j('/api/visit', { method: 'POST',
+    body: JSON.stringify({ deviceId: 'aparelho-teste-0001' }) });
+  assert.deepEqual(
+    [visit.body.total, visit.body.hoje, visit.body.dispositivos_unicos],
+    [2, 2, 1]);
+  // aparelho novo: sobe visita e dispositivo único
+  visit = await j('/api/visit', { method: 'POST',
+    body: JSON.stringify({ deviceId: 'aparelho-teste-0002' }) });
+  assert.deepEqual(
+    [visit.body.total, visit.body.hoje, visit.body.dispositivos_unicos,
+      visit.body.dispositivos_hoje],
+    [3, 3, 2, 2]);
+  // id inválido não conta; leitura não expõe id/hash nenhum
+  visit = await j('/api/visit', { method: 'POST',
+    body: JSON.stringify({ deviceId: 'x' }) });
+  assert.equal(visit.status, 400);
+  visits = await j('/api/visits');
+  assert.equal(visits.body.total, 3);
+  assert.doesNotMatch(JSON.stringify(visits.body), /aparelho-teste|device|hash/i);
+  // teto por dispositivo/dia: recarregar sem parar não infla
+  for (let i = 0; i < 25; i++) {
+    visit = await j('/api/visit', { method: 'POST',
+      body: JSON.stringify({ deviceId: 'aparelho-teste-0001' }) });
+  }
+  assert.equal(visit.body.counted, false);
+  visits = await j('/api/visits');
+  assert.equal(visits.body.total, 21); // 20 do aparelho 1 (teto) + 1 do 2
+  console.log('ok contador de visitas (total/hoje/únicos, teto, sem expor id)');
+
   // cadastro + login
   const reg = await j('/api/register', { method: 'POST',
     body: JSON.stringify({ nickname: 'TesteTorre', password: '1234' }) });
@@ -699,7 +746,7 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(swRes.headers.get('service-worker-allowed'), '/');
   const swCode = await swRes.text();
   assert.match(swCode, /startsWith\('\/api\/'\)/); // API nunca cacheia
-  assert.match(swCode, /torre-maluca-v2/); // versão do cache subiu
+  assert.match(swCode, /torre-maluca-v3/); // versão do cache subiu
   assert.match(swCode, /skipWaiting/);
   assert.match(swCode, /clients\.claim/);
   assert.match(swCode, /cache: 'no-store'/); // página nunca presa em cache velho
@@ -737,7 +784,7 @@ const { PRODUCTS } = require('./catalog');
     fetch: (...a) => swFetch(...a),
     caches: {
       open: async () => fakeCache,
-      keys: async () => ['torre-maluca-v1', 'torre-maluca-v2', 'cache-velho'],
+      keys: async () => ['torre-maluca-v2', 'torre-maluca-v3', 'cache-velho'],
       delete: async k => { deletedCaches.push(k); return true; },
     },
   };
@@ -760,7 +807,7 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(skipWaitingCalled, true, 'install chama skipWaiting');
   listeners.activate({ waitUntil: p => { waited = p; } });
   await waited;
-  assert.deepEqual(deletedCaches.sort(), ['cache-velho', 'torre-maluca-v1'],
+  assert.deepEqual(deletedCaches.sort(), ['cache-velho', 'torre-maluca-v2'],
     'activate limpa caches antigos e mantém o atual');
   assert.equal(claimCalled, true, 'activate assume as páginas (clients.claim)');
   // /api/* não passa pelo service worker (rede direta)
