@@ -2632,7 +2632,7 @@ let soundOn = localStorage.getItem('tm_sound') !== '0';
 function beep(freq, dur = .12, type = 'sine', vol = .16, delay = 0, slideTo = null) {
   if (!soundOn) return;
   try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    ensureAudio();
     const t0 = audioCtx.currentTime + delay;
     const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
     osc.type = type; osc.frequency.setValueAtTime(freq, t0);
@@ -2653,6 +2653,227 @@ const sfx = {
   win: () => [523, 659, 784, 1046].forEach((f, i) => beep(f, .24, 'triangle', .18, i * .12)),
   lose: () => [392, 330, 262, 196].forEach((f, i) => beep(f, .26, 'triangle', .16, i * .14)),
 };
+/* ===== trilha sonora por fase (WebAudio, sem arquivos) =====
+   Cada fase tem andamento, escala, timbres, melodia e percussão
+   combinando com o tema. Volume de fundo, abaixo dos efeitos. */
+const MUSIC_SCALES = {
+  maior:[0,2,4,5,7,9,11], maiorPent:[0,2,4,7,9], menor:[0,2,3,5,7,8,10],
+  menorPent:[0,3,5,7,10], dorio:[0,2,3,5,7,9,10], lidio:[0,2,4,6,7,9,11],
+  frigioDom:[0,1,4,5,7,8,10], tonsInteiros:[0,2,4,6,8,10],
+  hirajoshi:[0,2,3,7,8], blues:[0,3,5,6,7,10],
+};
+/* melodias: graus da escala por colcheia (-1 = pausa), 16 passos */
+const MUSIC_PATTERNS = [
+  [0,-1,2,-1,4,-1,2,-1, 5,-1,4,-1,2,-1,1,-1],
+  [4,-1,-1,2,-1,0,-1,-1, 2,-1,-1,4,-1,-1,-1,-1],
+  [0,2,4,-1,7,-1,4,2, 0,2,4,-1,5,4,2,-1],
+  [7,-1,-1,-1,5,-1,-1,-1, 4,-1,-1,-1,2,-1,-1,-1],
+  [0,-1,0,3,-1,0,-1,5, 3,-1,0,-1,2,-1,-1,-1],
+  [2,2,-1,4,-1,5,4,-1, 2,2,-1,1,-1,0,-1,-1],
+  [0,-1,-1,4,-1,-1,3,-1, 0,-1,-1,2,-1,-1,-1,-1],
+  [5,-1,4,-1,2,-1,4,-1, 7,-1,5,-1,4,-1,2,-1],
+  [0,4,-1,7,-1,4,-1,9, 7,-1,4,-1,5,-1,-1,-1],
+  [4,-1,5,-1,7,-1,5,4, 2,-1,4,-1,0,-1,-1,-1],
+];
+/* [estilo, bpm, raiz MIDI, escala, timbre melodia, timbre baixo,
+    padrão, percussão, swing, brilho do filtro] — uma por fase */
+const PHASE_MUSIC = [
+  ['martelada animada da obra',    132, 48, 'maiorPent',    'square',   'triangle', 0, 'martelo', 0,    2600],
+  ['violãozinho de praia',         104, 50, 'maiorPent',    'triangle', 'sine',     1, 'chocalho', .12, 3200],
+  ['flauta da floresta',            96, 52, 'lidio',        'sine',     'triangle', 2, 'madeira', 0,    2400],
+  ['sinos frios do polo',           84, 53, 'maiorPent',    'sine',     'sine',     3, 'sinos',   0,    4200],
+  ['tambor tenso do vulcão',       112, 43, 'frigioDom',    'sawtooth', 'triangle', 4, 'taiko',   0,    1500],
+  ['synth neon da cidade',         122, 47, 'menorPent',    'square',   'sawtooth', 5, 'eletronico', .06, 3400],
+  ['oud do deserto dourado',       100, 50, 'frigioDom',    'triangle', 'sine',     6, 'djembe',  .08, 2200],
+  ['bolhas do fundo do mar',        90, 48, 'lidio',        'sine',     'sine',     7, 'bolhas',  .1,  1800],
+  ['caixinha de música doce',      116, 55, 'maior',        'sine',     'triangle', 8, 'sinos',   0,    4600],
+  ['valsa leve dos balões',         92, 53, 'maior',        'triangle', 'sine',     9, 'chocalho', .18, 3000],
+  ['folk do bosque de outono',     102, 50, 'dorio',        'triangle', 'triangle', 1, 'madeira', .1,  2100],
+  ['pad gelado da aurora',          76, 52, 'tonsInteiros', 'sine',     'sine',     3, 'sinos',   0,    3800],
+  ['sanfona pirata',               126, 48, 'dorio',        'square',   'triangle', 0, 'martelo', .14, 2400],
+  ['cristais da mina',              88, 54, 'tonsInteiros', 'sine',     'sine',     8, 'cristal', 0,    5000],
+  ['piano da tempestade',          108, 45, 'menor',        'triangle', 'triangle', 4, 'trovao',  0,    1700],
+  ['koto do jardim sakura',         94, 52, 'hirajoshi',    'triangle', 'sine',     2, 'madeira', .06, 2800],
+  ['tambores da savana',           114, 46, 'menorPent',    'triangle', 'triangle', 6, 'djembe',  .1,  2000],
+  ['eco da cidade submersa',        86, 47, 'dorio',        'sine',     'sine',     7, 'bolhas',  .12, 1600],
+  ['robô da fábrica',              128, 48, 'menorPent',    'square',   'square',   5, 'eletronico', 0, 3000],
+  ['sinos do vento da montanha',    82, 53, 'maiorPent',    'sine',     'sine',     3, 'sinos',   0,    4400],
+  ['lava grave e pesada',          104, 41, 'frigioDom',    'sawtooth', 'sawtooth', 4, 'taiko',   0,    1200],
+  ['synth flutuante da estação',    98, 50, 'lidio',        'sine',     'triangle', 9, 'espaco',  .08, 3600],
+  ['lua neon preguiçosa',           84, 48, 'menorPent',    'triangle', 'sine',     1, 'eletronico', .16, 2600],
+  ['galáxia roxa viajante',        110, 49, 'tonsInteiros', 'sawtooth', 'sine',     8, 'espaco',  .1,  3200],
+  ['caos final acelerado',         138, 45, 'blues',        'square',   'sawtooth', 0, 'caos',    .05, 2800],
+].map(([style, bpm, root, scale, lead, bass, pattern, perc, swing, cutoff]) =>
+  ({ style, bpm, root, scale, lead, bass, pattern, perc, swing, cutoff }));
+const MUSIC_PROGS = [[0,3,4,3],[0,5,3,4],[0,4,5,3],[0,2,5,4]];
+let music = null;          // trilha tocando agora
+let musicWanted = 0;       // fase cuja trilha deve tocar (0 = nenhuma)
+let noiseBuf = null;
+function ensureAudio() {
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function midiFreq(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+function musicNote(freq, t0, dur, type, vol, dest) {
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = type; osc.frequency.setValueAtTime(freq, t0);
+  gain.gain.setValueAtTime(0, t0);
+  gain.gain.linearRampToValueAtTime(vol, t0 + .015);
+  gain.gain.exponentialRampToValueAtTime(.001, t0 + dur);
+  osc.connect(gain).connect(dest);
+  osc.start(t0); osc.stop(t0 + dur + .05);
+}
+function musicNoise(t0, dur, vol, filterType, freq, dest) {
+  if (!noiseBuf) {
+    noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  const src = audioCtx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = filterType; filter.frequency.value = freq;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol, t0);
+  gain.gain.exponentialRampToValueAtTime(.001, t0 + dur);
+  src.connect(filter).connect(gain).connect(dest);
+  src.start(t0); src.stop(t0 + dur + .05);
+}
+function musicPerc(kind, step, t0, dest) {
+  const beat = step % 8, bar = step % 32;
+  const kick = (vol = .05, freq = 130) => {
+    const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t0);
+    osc.frequency.exponentialRampToValueAtTime(48, t0 + .12);
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(.001, t0 + .14);
+    osc.connect(gain).connect(dest); osc.start(t0); osc.stop(t0 + .16);
+  };
+  switch (kind) {
+    case 'martelo': // batida de obra: bumbo + martelada metálica
+      if (beat === 0 || beat === 4) kick();
+      if (beat === 2 || beat === 6) musicNoise(t0, .05, .018, 'highpass', 5000, dest);
+      if (bar === 14) musicNote(2093, t0, .18, 'square', .012, dest);
+      break;
+    case 'chocalho':
+      if (beat === 0 || beat === 4) kick(.035, 110);
+      if (beat % 2 === 0) musicNoise(t0, .06, .01, 'highpass', 7000, dest);
+      break;
+    case 'madeira':
+      if (beat === 0) kick(.03, 100);
+      if (beat === 3 || beat === 6) musicNote(880, t0, .07, 'square', .014, dest);
+      break;
+    case 'sinos': case 'cristal':
+      if (bar === 0 || bar === 18) musicNote(kind === 'cristal' ? 2637 : 1975, t0, .7, 'sine', .016, dest);
+      if (bar === 10) musicNote(1568, t0, .5, 'sine', .012, dest);
+      break;
+    case 'taiko': case 'caos':
+      if (beat === 0 || beat === 3 || beat === 6) kick(.065, 95);
+      if (kind === 'caos' && beat % 2 === 1) musicNoise(t0, .04, .012, 'highpass', 6000, dest);
+      break;
+    case 'eletronico': case 'espaco':
+      if (beat === 0 || beat === 4) kick(.04, 120);
+      if (beat % 2 === 1) musicNoise(t0, .03, .008, 'highpass', 8000, dest);
+      if (kind === 'espaco' && bar === 24) musicNote(1318, t0, .4, 'sine', .012, dest);
+      break;
+    case 'djembe':
+      if (beat === 0 || beat === 6) kick(.05, 105);
+      if (beat === 3) musicNote(392, t0, .1, 'sine', .03, dest);
+      if (beat === 4) musicNoise(t0, .05, .014, 'bandpass', 1800, dest);
+      break;
+    case 'bolhas':
+      if (bar % 8 === 6) {
+        const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(500, t0);
+        osc.frequency.exponentialRampToValueAtTime(980, t0 + .09);
+        gain.gain.setValueAtTime(.018, t0);
+        gain.gain.exponentialRampToValueAtTime(.001, t0 + .1);
+        osc.connect(gain).connect(dest); osc.start(t0); osc.stop(t0 + .12);
+      }
+      break;
+    case 'trovao':
+      if (bar === 0) musicNoise(t0, 1.1, .02, 'lowpass', 220, dest);
+      if (beat === 0) kick(.045, 90);
+      break;
+  }
+}
+function scheduleMusicStep(m, step, t0) {
+  const st = m.style, scale = MUSIC_SCALES[st.scale];
+  const stepDur = 60 / st.bpm / 2;
+  const bar = Math.floor(step / 8) % 4;
+  const chordDeg = MUSIC_PROGS[st.pattern % MUSIC_PROGS.length][bar];
+  const degMidi = (deg, octave) => st.root + scale[((deg % scale.length) + scale.length) % scale.length]
+    + 12 * Math.floor(deg / scale.length) + octave;
+  // acorde de fundo no começo do compasso
+  if (step % 8 === 0) {
+    for (const d of [0, 2]) {
+      musicNote(midiFreq(degMidi(chordDeg + d, 12)), t0, stepDur * 8, 'sine', .014, m.dest);
+    }
+  }
+  // baixo marcando o ritmo
+  if (step % 2 === 0 || (st.swing && step % 8 === 7)) {
+    musicNote(midiFreq(degMidi(chordDeg, 0)), t0, stepDur * 1.8, st.bass, .04, m.dest);
+  }
+  // melodia do tema (segunda volta varia um grau pra não enjoar)
+  let deg = MUSIC_PATTERNS[st.pattern][step % 16];
+  if (deg >= 0 && step >= 16 && step % 4 === 2) deg += 1;
+  if (deg >= 0) {
+    musicNote(midiFreq(degMidi(deg, 24)), t0, stepDur * 1.9, st.lead, .032, m.dest);
+    if (st.perc === 'sinos' || st.perc === 'cristal') {
+      musicNote(midiFreq(degMidi(deg, 36)), t0, stepDur * 2.6, 'sine', .01, m.dest);
+    }
+  }
+  musicPerc(st.perc, step, t0, m.dest);
+}
+function startMusic(phaseN) {
+  musicWanted = phaseN;
+  if (!soundOn) return; // mute ligado: lembra a fase e entra ao desmutar
+  if (music && music.phaseN === phaseN) return;
+  stopMusic(false);
+  try {
+    ensureAudio();
+    const style = PHASE_MUSIC[phaseN - 1];
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'lowpass'; filter.frequency.value = style.cutoff;
+    const master = audioCtx.createGain();
+    master.gain.setValueAtTime(0, audioCtx.currentTime);
+    master.gain.linearRampToValueAtTime(.9, audioCtx.currentTime + .6);
+    filter.connect(master).connect(audioCtx.destination);
+    const m = { phaseN, style, dest: filter, master, step: 0,
+      nextTime: audioCtx.currentTime + .06, timer: null };
+    const tick = () => {
+      const stepDur = 60 / style.bpm / 2;
+      while (m.nextTime < audioCtx.currentTime + .28) {
+        const swingDelay = m.step % 2 === 1 ? stepDur * style.swing : 0;
+        scheduleMusicStep(m, m.step % 32, m.nextTime + swingDelay);
+        m.step += 1;
+        m.nextTime += stepDur;
+      }
+    };
+    tick();
+    m.timer = setInterval(tick, 90);
+    music = m;
+  } catch { music = null; /* sem áudio, sem problema */ }
+}
+function stopMusic(clearWanted = true) {
+  if (clearWanted) musicWanted = 0;
+  if (!music) return;
+  const m = music; music = null;
+  clearInterval(m.timer);
+  try {
+    const t0 = audioCtx.currentTime;
+    m.master.gain.cancelScheduledValues(t0);
+    m.master.gain.setValueAtTime(m.master.gain.value, t0);
+    m.master.gain.linearRampToValueAtTime(0, t0 + .25);
+    setTimeout(() => { try { m.master.disconnect(); } catch {} }, 350);
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopMusic(false);
+  else if (musicWanted && run && !run.over) startMusic(musicWanted);
+});
 
 /* ================= partida ================= */
 const cv = $('game'), gtx = cv.getContext('2d');
@@ -2723,6 +2944,7 @@ function startRun(phaseN, endless) {
   run.current = newBlock();
   particles = []; floaters = []; shakeAmt = 0;
   show('screen-game');
+  startMusic(phase.n);
   $('hud-phase').textContent = `Fase ${phase.n} · ${phase.name}`;
   updateHud(); renderPowerbar();
   ensureLoop();
@@ -3003,6 +3225,7 @@ function gameOver() {
 }
 function finishRun(won, stars, bonus) {
   run.over = true;
+  stopMusic();
   const floors = run.tower.length - 1;
   const near = !won && !run.endless && run.phase.floors - floors <= 4;
   if (won) {
@@ -3051,6 +3274,7 @@ function finishRun(won, stars, bonus) {
         if (run.coins < 0) { state.coins += run.coins; run.coins = 0; }
       } else { gameAlert('Faltam moedas pra reviver. Junta mais um pouquinho jogando ou na loja.', 'Faltam moedas', '🪙'); return; }
       run.revives += 1; run.over = false;
+      startMusic(run.phase.n);
       const top = run.tower[run.tower.length - 1];
       if (top.w < 112) { top.x = Math.max(4, top.x - (112 - top.w) / 2); top.w = 112; }
       run.current = newBlock();
@@ -3069,6 +3293,7 @@ function finishRun(won, stars, bonus) {
     addBtn('♾️ Seguir infinito', async () => {
       await settle(); $('overlay-end').classList.remove('active');
       run.endless = true; run.over = false; run.won = false;
+      startMusic(run.phase.n);
       ensureLoop();
     });
   } else {
@@ -3103,6 +3328,7 @@ async function playPhase(phaseN, endless) {
 }
 $('btn-play').onclick = () => playPhase(selectedPhase);
 $('btn-quit').onclick = () => {
+  stopMusic();
   run = null; particles = []; floaters = [];
   $('toast').classList.remove('on');
   renderMenu(); show('screen-menu');
@@ -3112,7 +3338,8 @@ $('btn-sound').onclick = () => {
   soundOn = !soundOn;
   localStorage.setItem('tm_sound', soundOn ? '1' : '0');
   renderSoundBtn();
-  if (soundOn) sfx.coin();
+  if (soundOn) { if (musicWanted) startMusic(musicWanted); sfx.coin(); }
+  else stopMusic(false);
 };
 renderSoundBtn();
 cv.addEventListener('pointerdown', e => {

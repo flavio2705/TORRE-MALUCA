@@ -42,6 +42,15 @@ const { PRODUCTS } = require('./catalog');
   assert.match(pageText, /recorde \$\{bestFor\(ph\.n, state\.difficulty\)\} andares/);
   assert.match(pageText, /recordBest\(run\.phase\.n, run\.diffKey, floors\)/);
   assert.doesNotMatch(pageText, /state\.best\[run\.phase\.n\] = Math\.max/);
+  // trilha sonora por fase: 25 estilos, começa na partida, para no fim/sair,
+  // botão de som manda nela (mute silencia mantendo a fase pra retomar)
+  assert.equal((pageText.match(/\['(martelada|violãozinho|flauta|sinos|tambor|synth|oud|bolhas|caixinha|valsa|folk|pad|sanfona|cristais|piano|koto|tambores|eco|robô|lava|lua|galáxia|caos)/g) || []).length >= 25, true);
+  assert.match(pageText, /const PHASE_MUSIC = \[/);
+  assert.match(pageText, /startMusic\(phase\.n\)/);
+  assert.match(pageText, /function finishRun\(won, stars, bonus\) \{\n  run\.over = true;\n  stopMusic\(\);/);
+  assert.match(pageText, /\$\('btn-quit'\)\.onclick = \(\) => \{\n  stopMusic\(\);/);
+  assert.match(pageText, /else stopMusic\(false\);/);
+  assert.match(pageText, /if \(musicWanted\) startMusic\(musicWanted\)/);
   console.log('ok página inicial');
 
   // health: sem token, automático desligado e dito claramente
