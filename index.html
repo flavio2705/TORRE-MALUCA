@@ -525,6 +525,41 @@ let state = JSON.parse(localStorage.getItem('tm_state') || 'null') || {
   equipped:{hook:'hook-basic',bg:'bg-basic',block:'block-basic'},
   premium:false, premiumUntil:0, difficulty:'easy', lastChestDay:'',
 };
+/* Recorde separado por fase E dificuldade: best = { "1": { easy:20, medium:14 } }.
+   Formato antigo (um número por fase) migra pro Fácil, sem sumir;
+   Médio e Hard começam do zero e ganham recorde próprio. */
+const DIFF_KEYS = ['easy', 'medium', 'hard'];
+function normalizeBest(best) {
+  const out = {};
+  if (!best || typeof best !== 'object') return out;
+  for (const [k, v] of Object.entries(best)) {
+    const phase = Math.floor(Number(k));
+    if (!Number.isFinite(phase) || phase < 1 || phase > 25) continue;
+    const entry = {};
+    const put = (diff, value) => {
+      const n = Math.floor(Number(value));
+      if (Number.isFinite(n) && n > 0) entry[diff] = Math.min(500, n);
+    };
+    if (v && typeof v === 'object') {
+      for (const diff of DIFF_KEYS) put(diff, v[diff]);
+    } else {
+      put('easy', v); // recorde antigo, sem dificuldade: vale como Fácil
+    }
+    if (Object.keys(entry).length) out[phase] = entry;
+  }
+  return out;
+}
+function bestFor(phaseN, difficulty = state.difficulty) {
+  const entry = (state.best || {})[phaseN];
+  return (entry && typeof entry === 'object' && entry[difficulty]) || 0;
+}
+function recordBest(phaseN, difficulty, floors) {
+  state.best = normalizeBest(state.best);
+  const diff = DIFF_KEYS.includes(difficulty) ? difficulty : 'easy';
+  if (!state.best[phaseN]) state.best[phaseN] = {};
+  state.best[phaseN][diff] = Math.max(state.best[phaseN][diff] || 0, floors);
+}
+state.best = normalizeBest(state.best); // jogador sem conta: migra o local também
 let shopData = { products:[], powerups:[], visuals:[] };
 let selectedPhase = Math.min(state.unlockedPhase, 25);
 
@@ -560,6 +595,7 @@ function applyState(s) {
   if (!s) return;
   const { serverNow, nextLifeAt, lifeRechargeMs, ...rest } = s;
   state = { ...state, ...rest };
+  state.best = normalizeBest(state.best); // servidor antigo também migra
   // Calibra o relógio local pelo prazo do servidor (nextLifeAt/serverNow),
   // pra contagem bater com a recarga real mesmo com relógio do aparelho torto.
   if (nextLifeAt && serverNow) {
@@ -704,7 +740,7 @@ function renderMenu() {
   const ph = PHASES[selectedPhase - 1];
   $('menu-phase-info').innerHTML =
     `Fase ${ph.n} · ${ph.name} <span class="meta">meta ${ph.floors} andares + ★${ph.perfects}</span>` +
-    `<span class="detail">${DIFFS[state.difficulty].label} · recorde ${state.best[ph.n] || 0} andares</span>`;
+    `<span class="detail">${DIFFS[state.difficulty].label} · recorde ${bestFor(ph.n, state.difficulty)} andares</span>`;
   const bagNames = { revive:'Reviver', wide:'Bloco Largo', calm:'Vento Calmo', guide:'Guia',
     shield:'Escudo', magnet:'Ímã', slow:'Tempo Lento', steel:'Aço', double:'Dobro',
     anchor:'Âncora', firm:'Forma Firme' };
@@ -2664,9 +2700,10 @@ function newBlock() {
 }
 function startRun(phaseN, endless) {
   const phase = PHASES[phaseN - 1];
-  const diff = DIFFS[state.difficulty];
+  const diffKey = DIFF_KEYS.includes(state.difficulty) ? state.difficulty : 'easy';
+  const diff = DIFFS[diffKey];
   run = {
-    phase, diff, endless: !!endless, t: 0, tower: [], debris: [], obstacles: [],
+    phase, diff, diffKey, endless: !!endless, t: 0, tower: [], debris: [], obstacles: [],
     perfects: 0, combo: 0, coins: 0, score: 0, over: false, won: false,
     revives: 0, freeReviveUsed: false, lastBonus: -99, obstacleTimer: 4,
     windDir: 1, toast: '', toastUntil: 0, active: {},
@@ -2951,7 +2988,7 @@ function checkWin() {
     if (run.active.double) bonus *= 2;
     run.coins += bonus;
     state.stars[run.phase.n] = Math.max(state.stars[run.phase.n] || 0, stars);
-    state.best[run.phase.n] = Math.max(state.best[run.phase.n] || 0, floors);
+    recordBest(run.phase.n, run.diffKey, floors);
     if (run.phase.n === state.unlockedPhase && state.unlockedPhase < 25) {
       state.unlockedPhase += 1;
     }
@@ -2961,7 +2998,7 @@ function checkWin() {
 }
 function gameOver() {
   const floors = run.tower.length - 1;
-  state.best[run.phase.n] = Math.max(state.best[run.phase.n] || 0, floors);
+  recordBest(run.phase.n, run.diffKey, floors);
   finishRun(false, 0, 0); // perder: sem moedas de consolação
 }
 function finishRun(won, stars, bonus) {

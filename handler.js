@@ -406,7 +406,7 @@ const routes = {
       nickname: p.nickname,
       phase: p.state.unlockedPhase || 1,
       stars: Object.values(p.state.stars || {}).reduce((a, b) => a + b, 0),
-      best: Math.max(0, ...Object.values(p.state.best || {})),
+      best: S.bestOverall(p.state.best), // maior recorde, qualquer dificuldade
     })).sort((a, b) => b.phase - a.phase || b.stars - a.stars || b.best - a.best)
       .slice(0, 20);
     send(res, 200, { ranking });

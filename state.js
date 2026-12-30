@@ -4,6 +4,7 @@ const { PRODUCTS } = require('./catalog');
 const FREE_LIVES = 5;
 const PREMIUM_LIVES = 25;
 const LIFE_RECHARGE_MS = 120 * 60 * 1000; // 1 vida a cada 120 minutos (pedido do Flávio)
+const DIFFICULTIES = ['easy', 'medium', 'hard'];
 
 function defaultState() {
   return {
@@ -12,7 +13,7 @@ function defaultState() {
     livesUpdatedAt: Date.now(),
     unlockedPhase: 1,          // maior fase liberada (1..25)
     stars: {},                 // { "1": 3, ... }
-    best: {},                  // recorde de andares por fase
+    best: {},                  // recorde por fase e dificuldade: { "1": { easy: 20, medium: 14 } }
     inventory: {},             // power-ups { revive: 1, ... }
     ownedVisuals: ['hook-basic', 'bg-basic', 'block-basic'],
     equipped: { hook: 'hook-basic', bg: 'bg-basic', block: 'block-basic' },
@@ -24,6 +25,42 @@ function defaultState() {
 
 function isPremium(state) { return state.premiumUntil > Date.now(); }
 function maxLives(state) { return isPremium(state) ? PREMIUM_LIVES : FREE_LIVES; }
+
+/**
+ * Recorde separado por fase E dificuldade.
+ * Formato novo: { "1": { easy: 20, medium: 14, hard: 9 } }.
+ * Formato antigo: { "1": 20 } (um recorde só por fase) — migra para o
+ * Fácil, sem sumir; Médio e Hard começam do zero e ganham recorde próprio.
+ */
+function normalizeBest(best) {
+  const out = {};
+  if (!best || typeof best !== 'object') return out;
+  for (const [k, v] of Object.entries(best)) {
+    const phase = Math.floor(Number(k));
+    if (!Number.isFinite(phase) || phase < 1 || phase > 25) continue;
+    const entry = {};
+    const put = (diff, value) => {
+      const n = Math.floor(Number(value));
+      if (Number.isFinite(n) && n > 0) entry[diff] = Math.min(500, n);
+    };
+    if (v && typeof v === 'object') {
+      for (const diff of DIFFICULTIES) put(diff, v[diff]);
+    } else {
+      put('easy', v); // recorde antigo, sem dificuldade: vale como Fácil
+    }
+    if (Object.keys(entry).length) out[phase] = entry;
+  }
+  return out;
+}
+
+/** Maior recorde do jogador (qualquer fase/dificuldade), pro ranking. */
+function bestOverall(best) {
+  let top = 0;
+  for (const entry of Object.values(normalizeBest(best))) {
+    for (const value of Object.values(entry)) top = Math.max(top, value);
+  }
+  return top;
+}
 
 /** Recarrega vidas pelo tempo passado. */
 function refreshLives(state) {
@@ -65,13 +102,18 @@ function mergeProgress(state, incoming) {
       if (phase) state.stars[phase] = Math.max(state.stars[phase] || 0, clampInt(v, 0, 3, 0));
     }
   }
-  if (incoming.best && typeof incoming.best === 'object') {
-    for (const [k, v] of Object.entries(incoming.best)) {
-      const phase = clampInt(k, 1, 25, 0);
-      if (phase) state.best[phase] = Math.max(state.best[phase] || 0, clampInt(v, 0, 500, 0));
+  // Recorde por fase+dificuldade; formato antigo (número) migra pro Fácil
+  // tanto no estado já salvo quanto no que chega de um cliente antigo.
+  state.best = normalizeBest(state.best);
+  for (const [phase, entry] of Object.entries(normalizeBest(incoming.best))) {
+    if (!state.best[phase]) state.best[phase] = {};
+    for (const diff of DIFFICULTIES) {
+      if (entry[diff]) {
+        state.best[phase][diff] = Math.max(state.best[phase][diff] || 0, entry[diff]);
+      }
     }
   }
-  if (['easy', 'medium', 'hard'].includes(incoming.difficulty)) {
+  if (DIFFICULTIES.includes(incoming.difficulty)) {
     state.difficulty = incoming.difficulty;
   }
   if (incoming.equipped && typeof incoming.equipped === 'object') {
@@ -112,6 +154,7 @@ function grantProduct(state, productId) {
 
 function publicState(state) {
   refreshLives(state);
+  state.best = normalizeBest(state.best); // estado antigo já sai migrado
   const max = maxLives(state);
   return {
     ...state, premium: isPremium(state), maxLives: max,
@@ -124,7 +167,8 @@ function publicState(state) {
 }
 
 module.exports = {
-  FREE_LIVES, PREMIUM_LIVES, LIFE_RECHARGE_MS,
+  FREE_LIVES, PREMIUM_LIVES, LIFE_RECHARGE_MS, DIFFICULTIES,
   defaultState, isPremium, maxLives, refreshLives,
+  normalizeBest, bestOverall,
   mergeProgress, creditGameplayCoins, grantProduct, publicState,
 };

@@ -37,6 +37,11 @@ const { PRODUCTS } = require('./catalog');
   // economia: meta garante 40 moedas + 10 por estrela; perder não dá consolação
   assert.match(pageText, /let bonus = 40 \+ 10 \* stars/);
   assert.doesNotMatch(pageText, /60 \+ 25 \* \(run\.phase\.n - 1\)|consolation/);
+  // recorde separado por fase+dificuldade (menu lê a dificuldade selecionada,
+  // partida grava na dificuldade jogada; formato antigo migra pro Fácil)
+  assert.match(pageText, /recorde \$\{bestFor\(ph\.n, state\.difficulty\)\} andares/);
+  assert.match(pageText, /recordBest\(run\.phase\.n, run\.diffKey, floors\)/);
+  assert.doesNotMatch(pageText, /state\.best\[run\.phase\.n\] = Math\.max/);
   console.log('ok página inicial');
 
   // health: sem token, automático desligado e dito claramente
@@ -401,6 +406,47 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(me.body.state.nextLifeAt, null);
   console.log('ok vidas (encher 200 moedas, recarga 120 min, relógio bate e some cheio)');
 
+  // ---- recorde separado por fase+dificuldade, com migração do antigo ----
+  // unidade: formato antigo (número por fase) vira recorde do Fácil
+  assert.deepEqual(S.normalizeBest({ 1: 20, 2: 33 }),
+    { 1: { easy: 20 }, 2: { easy: 33 } });
+  assert.deepEqual(S.normalizeBest({ 1: { easy: 20, medium: 14, hard: 9 } }),
+    { 1: { easy: 20, medium: 14, hard: 9 } });
+  // fase/dificuldade inválidas fora; andares com teto de sanidade
+  assert.deepEqual(S.normalizeBest({ 0: 99, 26: 99, 4: { easy: 999, insane: 88 } }),
+    { 4: { easy: 500 } });
+  assert.equal(S.bestOverall({ 1: { easy: 20, hard: 9 }, 2: 33 }), 33);
+  // estado salvo no formato antigo já sai migrado no publicState
+  const legacyState = S.defaultState();
+  legacyState.best = { 3: 27 };
+  assert.deepEqual(S.publicState(legacyState).best, { 3: { easy: 27 } });
+  S.mergeProgress(legacyState, { best: { 3: { hard: 12 } } });
+  assert.deepEqual(legacyState.best, { 3: { easy: 27, hard: 12 } });
+
+  // servidor: cliente antigo manda número, cliente novo manda por dificuldade
+  const regRecorde = await j('/api/register', { method: 'POST',
+    body: JSON.stringify({ nickname: 'TesteRecorde', password: '1234' }) });
+  assert.equal(regRecorde.status, 201, JSON.stringify(regRecorde.body));
+  const authRecorde = { Authorization: 'Bearer ' + regRecorde.body.token };
+  let syncRecorde = await j('/api/sync', { method: 'POST', headers: authRecorde,
+    body: JSON.stringify({ progress: { best: { 1: 20, 2: 33 } } }) });
+  assert.deepEqual(syncRecorde.body.state.best,
+    { 1: { easy: 20 }, 2: { easy: 33 } }); // antigo não some: vira Fácil
+  syncRecorde = await j('/api/sync', { method: 'POST', headers: authRecorde,
+    body: JSON.stringify({ progress: {
+      best: { 1: { easy: 18, medium: 14, hard: 9 }, 2: { medium: 40 } },
+      difficulty: 'medium',
+    } }) });
+  assert.deepEqual(syncRecorde.body.state.best, {
+    1: { easy: 20, medium: 14, hard: 9 }, // recorde menor não apaga o maior
+    2: { easy: 33, medium: 40 },
+  });
+  // ranking continua: maior recorde entre fases/dificuldades
+  const ranking = await j('/api/ranking');
+  const ranked = ranking.body.ranking.find(p => p.nickname === 'TesteRecorde');
+  assert.ok(ranked, 'TesteRecorde no ranking');
+  assert.equal(ranked.best, 40);
+  console.log('ok recorde por dificuldade (migração pro Fácil, merge sem baixar, ranking)');
 
   // ---- PWA instalável: manifesto, ícones, service worker ----
   const pageHtml = await (await fetch(base + '/')).text();
