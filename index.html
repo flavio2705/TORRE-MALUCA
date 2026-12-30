@@ -3158,26 +3158,6 @@ function draw() {
       ctx.translate(cx, by + BH / 2); ctx.rotate(rot); ctx.translate(-cx, -(by + BH / 2));
       drawBlockShape(ctx, cx - cur.w/2, by, cur.w, BH - 3, cur, run.t, state.equipped.block);
       ctx.restore();
-      // etiqueta de dificuldade (bolinhas + material/personalidade)
-      const diffDots = Math.min(5, 1 +
-        (cur.material === 'ice' ? 3 : cur.material === 'jelly' ? 2 :
-         cur.material === 'heavy' || cur.material === 'gold' ? 1 : 0) +
-        (p.jitter || p.feint ? 1 : 0));
-      const label = `${MATERIALS[cur.material].label ? MATERIALS[cur.material].label + ' ' : ''}${p.label || ''}`;
-      ctx.font = "800 12.5px Nunito, sans-serif";
-      const tw = ctx.measureText(label).width + 5 * 11 + 22;
-      const tx = Math.max(6, Math.min(W - tw - 6, cx - tw / 2)), ty = by + BH + 6;
-      ctx.fillStyle = 'rgba(16,20,48,.72)';
-      rr(ctx, tx, ty, tw, 23, 12); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 1.6; ctx.stroke();
-      const dotColor = diffDots <= 2 ? '#2fe0b8' : diffDots === 3 ? '#ffd94d'
-        : diffDots === 4 ? '#ff8a1e' : '#ff4d7e';
-      for (let i = 0; i < 5; i++) {
-        ctx.fillStyle = i < diffDots ? dotColor : 'rgba(255,255,255,.28)';
-        ctx.beginPath(); ctx.arc(tx + 14 + i * 11, ty + 11.5, 3.4, 0, 7); ctx.fill();
-      }
-      ctx.fillStyle = '#fff6e3'; ctx.textAlign = 'left';
-      ctx.fillText(label, tx + 14 + 5 * 11, ty + 16);
     }
   }
   for (const o of run.obstacles) drawObstacle(ctx, o, run.t);

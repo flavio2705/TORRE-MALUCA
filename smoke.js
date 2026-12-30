@@ -30,7 +30,10 @@ const { PRODUCTS } = require('./catalog');
   // página do jogo abre
   const page = await fetch(base + '/');
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /TORRE/);
+  const pageText = await page.text();
+  assert.match(pageText, /TORRE/);
+  // partida sem etiqueta de dificuldade (bolinhas + nome do bloco pendurado)
+  assert.doesNotMatch(pageText, /etiqueta de dificuldade|diffDots/);
   console.log('ok página inicial');
 
   // health: sem token, automático desligado e dito claramente
