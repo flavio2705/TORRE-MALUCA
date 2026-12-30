@@ -66,6 +66,174 @@ function ownerKeyOk(req, url) {
 }
 
 /**
+ * A tela do dono: abrindo o link de leitura no navegador, ele vê uma
+ * página bonita no estilo do jogo — não JSON cru. Pedido que não é de
+ * navegador (Accept application/json ou ?format=json) continua JSON.
+ */
+function wantsHtml(req, url) {
+  const format = url.searchParams.get('format');
+  if (format === 'json') return false;
+  if (format === 'html') return true;
+  return String(req.headers.accept || '').includes('text/html');
+}
+function sendHtml(res, status, html) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; " +
+    'font-src https://fonts.gstatic.com; base-uri \'none\'; form-action \'none\'');
+  res.end(html);
+}
+/** Escapa texto de jogador antes de ir pra página (sem XSS). */
+function escHtml(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function starsHtml(rating) {
+  if (rating == null) return '<span class="sem-estrela">sem estrelas</span>';
+  const full = Math.max(0, Math.min(5, Math.round(rating)));
+  return `<span class="estrelas" aria-label="${rating} de 5 estrelas">` +
+    '★'.repeat(full) + '<span class="vazia">' + '☆'.repeat(5 - full) + '</span></span>';
+}
+function feedbackDate(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Boa_Vista',
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  }).format(d).replace(',', ' ·');
+}
+function feedbackPageShell(title, inner) {
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>${escHtml(title)} · Torre Maluca</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&amp;family=Nunito:wght@700;800;900&amp;display=swap" rel="stylesheet">
+<style>
+  :root{ --ink:#17203d; --paper:#fff8ec; --yellow:#ffc531; --orange:#ff7a1a;
+    --pink:#ff4d7e; --teal:#12c2a0; --muted:#5a6484;
+    --card-line:rgba(23,32,61,.22); }
+  *{ box-sizing:border-box; }
+  body{ margin:0; min-height:100vh; padding:28px 14px 44px;
+    font-family:'Nunito',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+    font-weight:800; color:var(--ink);
+    background:
+      radial-gradient(2px 2px at 12% 18%, rgba(255,246,227,.9) 50%, transparent 51%),
+      radial-gradient(2px 2px at 82% 10%, rgba(255,246,227,.7) 50%, transparent 51%),
+      radial-gradient(1.5px 1.5px at 64% 26%, rgba(255,246,227,.8) 50%, transparent 51%),
+      radial-gradient(1.5px 1.5px at 30% 8%, rgba(255,246,227,.6) 50%, transparent 51%),
+      radial-gradient(2px 2px at 92% 34%, rgba(255,246,227,.55) 50%, transparent 51%),
+      linear-gradient(180deg,#1b2350 0%,#141a3d 55%,#0f1430 100%); }
+  .painel{ max-width:560px; margin:0 auto; background:rgba(255,248,236,.97);
+    border:3px solid rgba(23,32,61,.9); border-radius:28px;
+    box-shadow:0 8px 0 rgba(23,32,61,.9), 0 30px 50px rgba(0,0,0,.45);
+    padding:22px 18px 26px; animation:panel-in .32s cubic-bezier(.2,1.4,.4,1); }
+  @keyframes panel-in{ from{ transform:translateY(36px) scale(.97); opacity:.4; }
+    to{ transform:none; opacity:1; } }
+  h1.logo{ text-align:center; font-family:'Fredoka',sans-serif; font-weight:700;
+    font-size:34px; letter-spacing:.5px; margin:2px 0 0; color:var(--ink); }
+  h1.logo span{ color:var(--orange); display:inline-block; transform:rotate(-2deg); }
+  .subtitulo{ text-align:center; font-family:'Fredoka',sans-serif; font-weight:600;
+    font-size:19px; margin:4px 0 0; }
+  .resumo{ display:flex; gap:10px; margin:18px 0 4px; }
+  .resumo .caixa{ flex:1; text-align:center; background:#fff;
+    border:2.5px solid var(--card-line); border-radius:18px; padding:12px 6px 10px; }
+  .resumo .numero{ font-family:'Fredoka',sans-serif; font-weight:700; font-size:30px;
+    line-height:1.1; }
+  .resumo .rotulo{ color:var(--muted); font-size:12.5px; font-weight:900;
+    text-transform:uppercase; letter-spacing:.6px; }
+  .estrelas{ color:var(--yellow); font-size:20px; letter-spacing:2px;
+    text-shadow:0 1px 0 #c47f00; white-space:nowrap; }
+  .estrelas .vazia{ color:#d8d2c2; text-shadow:none; }
+  .resumo .estrelas{ font-size:24px; }
+  .sem-estrela{ color:var(--muted); font-size:13px; font-weight:900; }
+  .item{ background:#fff; border:2.5px solid var(--card-line); border-radius:18px;
+    padding:13px 15px 11px; margin:12px 0 0; }
+  .item .topo{ display:flex; align-items:center; justify-content:space-between;
+    gap:10px; flex-wrap:wrap; }
+  .apelido{ font-family:'Fredoka',sans-serif; font-weight:700; font-size:17px;
+    overflow-wrap:anywhere; }
+  .mensagem{ margin:7px 0 0; font-size:15.5px; line-height:1.45;
+    overflow-wrap:anywhere; white-space:pre-wrap; }
+  .mensagem.vazia{ color:var(--muted); font-style:italic; }
+  .meta{ display:flex; gap:7px; flex-wrap:wrap; margin:10px 0 0; }
+  .selo{ font-size:12px; font-weight:900; padding:3px 10px; border-radius:999px;
+    border:2px solid var(--card-line); color:var(--muted); background:var(--paper); }
+  .selo.fase{ color:#07332a; background:var(--teal); border-color:#0a8a71; }
+  .vazio{ text-align:center; color:var(--muted); margin:22px 6px 8px;
+    font-size:15.5px; line-height:1.5; }
+  .icone{ width:74px; height:74px; margin:14px auto 4px; border-radius:50%;
+    background:var(--yellow); border:3px solid rgba(23,32,61,.9);
+    box-shadow:0 5px 0 rgba(23,32,61,.9); display:flex; align-items:center;
+    justify-content:center; font-size:34px; animation:quica 1.6s ease-in-out infinite; }
+  @keyframes quica{ 0%,100%{ transform:translateY(0); } 50%{ transform:translateY(-6px); } }
+  .erro-texto{ text-align:center; color:var(--muted); margin:10px 8px 6px;
+    font-size:15.5px; line-height:1.55; }
+  .rodape{ text-align:center; color:rgba(255,246,227,.75); font-size:12.5px;
+    font-weight:900; margin:18px 0 0; }
+</style>
+</head>
+<body>
+<main class="painel">
+${inner}
+</main>
+<p class="rodape">Torre Maluca · só o dono vê esta tela 🔒</p>
+</body>
+</html>`;
+}
+function feedbackErrorPage(message) {
+  return feedbackPageShell('Feedback dos jogadores', `
+  <h1 class="logo">TORRE <span>MALUCA</span></h1>
+  <div class="icone" aria-hidden="true">🔒</div>
+  <p class="subtitulo">Feedback dos jogadores</p>
+  <p class="erro-texto">${escHtml(message)}</p>`);
+}
+function feedbackListPage(feedback, averageRating) {
+  const media = averageRating == null ? '—'
+    : averageRating.toFixed(1).replace('.', ',');
+  const itens = feedback.map(f => `
+  <article class="item">
+    <div class="topo">
+      <span class="apelido">${escHtml(f.nickname || 'Anônimo')}</span>
+      ${starsHtml(f.rating)}
+    </div>
+    ${f.message
+      ? `<p class="mensagem">${escHtml(f.message)}</p>`
+      : '<p class="mensagem vazia">Sem mensagem, só a avaliação.</p>'}
+    <div class="meta">
+      ${f.phase != null ? `<span class="selo fase">Fase ${escHtml(f.phase)}</span>` : ''}
+      ${feedbackDate(f.createdAt) ? `<span class="selo">${escHtml(feedbackDate(f.createdAt))}</span>` : ''}
+    </div>
+  </article>`).join('');
+  return feedbackPageShell('Feedback dos jogadores', `
+  <h1 class="logo">TORRE <span>MALUCA</span></h1>
+  <p class="subtitulo">💬 Feedback dos jogadores</p>
+  <div class="resumo">
+    <div class="caixa">
+      <div class="numero">${media}</div>
+      ${starsHtml(averageRating)}
+      <div class="rotulo">média das estrelas</div>
+    </div>
+    <div class="caixa">
+      <div class="numero">${feedback.length}</div>
+      <div class="rotulo">${feedback.length === 1 ? 'feedback' : 'feedbacks'}</div>
+    </div>
+  </div>
+  ${feedback.length ? itens
+    : '<p class="vazio">Ainda não chegou nenhum feedback.<br>Quando os jogadores avaliarem pelo botão no menu, aparece aqui. 🙂</p>'}`);
+}
+
+/**
  * Confirma um pedido se houver pagamento aprovado com valor exato.
  * Idempotente: a troca pending→confirmed acontece uma única vez;
  * só quem vence credita o produto.
@@ -435,14 +603,20 @@ const routes = {
   },
 
   // Só o dono lê os feedbacks (OWNER_KEY na hospedagem). Nunca público.
+  // No navegador, página bonita no estilo do jogo; fora dele, JSON.
   'GET /api/feedback': async (req, res, url) => {
+    const html = wantsHtml(req, url);
     const ok = ownerKeyOk(req, url);
     if (ok === null) {
-      return send(res, 503, {
-        error: 'Leitura de feedback ainda não configurada (falta OWNER_KEY na hospedagem).',
-      });
+      const error = 'Leitura de feedback ainda não configurada (falta OWNER_KEY na hospedagem).';
+      return html ? sendHtml(res, 503, feedbackErrorPage(error))
+        : send(res, 503, { error });
     }
-    if (!ok) return send(res, 401, { error: 'Chave do dono errada ou faltando.' });
+    if (!ok) {
+      const error = 'Chave do dono errada ou faltando. Confere o link e tenta de novo. 🔑';
+      return html ? sendHtml(res, 401, feedbackErrorPage(error))
+        : send(res, 401, { error: 'Chave do dono errada ou faltando.' });
+    }
     const rawLimit = url.searchParams.get('limit');
     let limit = rawLimit == null ? 100 : Number(rawLimit);
     limit = Number.isInteger(limit) ? Math.min(200, Math.max(1, limit)) : 100;
@@ -451,6 +625,7 @@ const routes = {
     const averageRating = rated.length
       ? Math.round((rated.reduce((a, f) => a + f.rating, 0) / rated.length) * 10) / 10
       : null;
+    if (html) return sendHtml(res, 200, feedbackListPage(feedback, averageRating));
     send(res, 200, { count: feedback.length, averageRating, feedback });
   },
 

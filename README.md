@@ -100,8 +100,9 @@ e pela sua chave):
 https://torre-maluca-two.vercel.app/api/feedback?key=SUA_CHAVE
 ```
 
-Aparece a lista dos feedbacks mais recentes (apelido, estrelas,
-texto e data) e a média das estrelas. Sem a chave, ninguém vê nada.
+Abre uma tela bonita no estilo do jogo, com a média das estrelas,
+o total e a lista dos feedbacks mais recentes (apelido, estrelas,
+texto, fase e data). Sem a chave, ninguém vê nada.
 
 🔒 Trate esse link como senha: não divulgue, não mande pra ninguém.
 Se aparecer "falta OWNER_KEY", a variável não foi salva ou faltou o

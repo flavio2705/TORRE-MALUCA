@@ -245,7 +245,7 @@ const { PRODUCTS } = require('./catalog');
   assert.equal(fb.status, 201, JSON.stringify(fb.body));
   // anônimo: só texto
   fb = await j('/api/feedback', { method: 'POST',
-    body: JSON.stringify({ message: 'O gelo tá difícil demais kkk' }) });
+    body: JSON.stringify({ message: 'O gelo tá difícil demais kkk <script>alert(1)</script>' }) });
   assert.equal(fb.status, 201, JSON.stringify(fb.body));
   // anônimo: só estrela
   fb = await j('/api/feedback', { method: 'POST',
@@ -275,6 +275,55 @@ const { PRODUCTS } = require('./catalog');
   fbList = await j('/api/feedback', { headers: { 'x-owner-key': 'chave-teste-do-dono' } });
   assert.equal(fbList.status, 200);
   console.log('ok leitura do dono (sem chave/errada recusa, certa lista com média)');
+
+  // tela do dono no navegador: página bonita no estilo do jogo, não JSON cru
+  const h = async (pathName, headers = {}) => {
+    const res = await fetch(base + pathName, { headers });
+    return { status: res.status, type: res.headers.get('content-type') || '',
+      text: await res.text() };
+  };
+  const browser = { Accept: 'text/html,application/xhtml+xml' };
+  let page2 = await h('/api/feedback?key=chave-teste-do-dono', browser);
+  assert.equal(page2.status, 200);
+  assert.match(page2.type, /text\/html/);
+  assert.match(page2.text, /TORRE/);
+  assert.match(page2.text, /Feedback dos jogadores/);
+  assert.match(page2.text, /4,5/); // média das estrelas
+  assert.match(page2.text, /★/);
+  assert.match(page2.text, /TesteTorre/);
+  assert.match(page2.text, /Jogo viciante! Quero mais fases\./);
+  assert.match(page2.text, /Fase 3/);
+  assert.match(page2.text, /\d{2}\/\d{2}\/\d{4}/); // data em pt-BR
+  // mensagem de jogador escapada: sem XSS na tela do dono
+  assert.match(page2.text, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.ok(!page2.text.includes('<script>alert'));
+  assert.ok(!page2.text.includes('ipHash'));
+  // chave errada/sem chave no navegador: erro bonito e sem vazar nada
+  for (const pathName of ['/api/feedback?key=chave-errada', '/api/feedback']) {
+    page2 = await h(pathName, browser);
+    assert.equal(page2.status, 401);
+    assert.match(page2.type, /text\/html/);
+    assert.match(page2.text, /Chave do dono errada/);
+    assert.ok(!page2.text.includes('TesteTorre'));
+    assert.ok(!page2.text.includes('viciante'));
+  }
+  // sem OWNER_KEY configurada: 503 bonito no navegador
+  delete process.env.OWNER_KEY;
+  page2 = await h('/api/feedback?key=qualquer', browser);
+  assert.equal(page2.status, 503);
+  assert.match(page2.text, /OWNER_KEY/);
+  assert.ok(!page2.text.includes('TesteTorre'));
+  process.env.OWNER_KEY = 'chave-teste-do-dono';
+  // JSON continua: Accept application/json e ?format=json mesmo no navegador
+  fbList = await j('/api/feedback?key=chave-teste-do-dono',
+    { headers: { Accept: 'application/json' } });
+  assert.equal(fbList.status, 200);
+  assert.equal(fbList.body.count, 3);
+  page2 = await h('/api/feedback?key=chave-teste-do-dono&format=json', browser);
+  assert.equal(page2.status, 200);
+  assert.match(page2.type, /application\/json/);
+  assert.equal(JSON.parse(page2.text).count, 3);
+  console.log('ok tela do dono (HTML bonito, erro sem vazar, JSON intacto)');
 
   // anti-spam: 5 por hora do mesmo aparelho; o 6º é recusado
   fb = await j('/api/feedback', { method: 'POST',
