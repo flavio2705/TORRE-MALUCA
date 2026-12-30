@@ -1,20 +1,21 @@
 'use strict';
-/* Testes locais (sem pagamento real): node test/smoke.js */
+/* Testes locais (sem pagamento real): node smoke.js */
 process.env.PORT = '3199';
 delete process.env.MP_ACCESS_TOKEN;
 delete process.env.DATABASE_URL;
 const fs = require('fs');
 const path = require('path');
-const dataFile = path.join(__dirname, '..', 'data.json');
+const dataFile = path.join(__dirname, 'data.json');
 if (fs.existsSync(dataFile)) fs.unlinkSync(dataFile);
 
 const assert = require('assert');
-const db = require('../lib/db');
-const { confirmOrderIfPaid } = require('../lib/handler');
-const { PRODUCTS } = require('../lib/catalog');
+const db = require('./db');
+const { confirmOrderIfPaid } = require('./handler');
+const { PRODUCTS } = require('./catalog');
 
 (async () => {
-  require('../server.js');
+  const app = require('./server.js');
+  app.listen(3199);
   await new Promise(r => setTimeout(r, 400));
   const base = 'http://localhost:3199';
   const j = async (pathName, options = {}) => {

@@ -46,7 +46,7 @@ async function ensureSchema() {
 }
 
 // ---- fallback em arquivo (desenvolvimento local) ----
-const FILE = path.join(__dirname, '..', 'data.json');
+const FILE = path.join(process.env.VERCEL ? '/tmp' : __dirname, 'data.json');
 function readFile() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')); }
   catch { return { players: {}, orders: {}, settings: {} }; }
